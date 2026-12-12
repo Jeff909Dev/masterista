@@ -1,0 +1,353 @@
+#include "../src/dsp/Filters.h"
+#include "../src/dsp/Loudness.h"
+#include "../src/dsp/MasterChain.h"
+#include "Signals.h"
+#include "SoundLab.h"
+#include "Test.h"
+
+using namespace mst;
+
+namespace
+{
+    double integratedOf (const test::Stereo& s, double rate)
+    {
+        return measure (s.left.data(), s.right.data(), s.size(), rate).integrated;
+    }
+
+    ChainSettings neutral()
+    {
+        ChainSettings s;
+        const std::array<double, kEqBands> freqs { 20, 100, 250, 800, 2500, 5000, 10000 };
+        for (size_t b = 0; b < (size_t) kEqBands; ++b)
+            s.bands[b] = { b != 0, freqs[b], 0, 0.7 };
+        s.punch = 0;
+        s.glueAmount = 0;
+        s.stereoOn = false;
+        s.sideDb = { 0, 0, 0, 0 };
+        s.gainDb = 0;
+        s.drive = 0;
+        s.ceilingDb = -0.1;
+        return s;
+    }
+
+    test::Stereo run (MasterChain& chain, test::Stereo in, const ChainSettings& s, int block)
+    {
+        ChainMeters m;
+        for (int i = 0; i < in.size(); i += block)
+        {
+            const int k = std::min (block, in.size() - i);
+            chain.process (in.left.data() + i, in.right.data() + i, k, s, m);
+        }
+        return in;
+    }
+}
+
+TEST ("K-weighting at 48 kHz matches BS.1770")
+{
+    const auto k = kWeighting (48000);
+    NEAR (k[0].b0, 1.53512485958697, 1e-12);
+    NEAR (k[0].b1, -2.69169618940638, 1e-12);
+    NEAR (k[0].b2, 1.19839281085285, 1e-12);
+    NEAR (k[0].a1, -1.69065929318241, 1e-12);
+    NEAR (k[0].a2, 0.73248077421585, 1e-12);
+    NEAR (k[1].a1, -1.99004745483398, 1e-12);
+    NEAR (k[1].a2, 0.99007225036621, 1e-12);
+}
+
+TEST ("loudness: EBU Tech 3341 case 1, a -23 dBFS 1 kHz sine reads -23 LUFS")
+{
+    for (const double rate : { 44100.0, 48000.0, 96000.0 })
+    {
+        const auto s = test::sine (1000, std::pow (10.0, -23 / 20.0), 20, rate);
+        NEAR (integratedOf (s, rate), -23.0, 0.1);
+    }
+}
+
+TEST ("loudness: a 0 dBFS 997 Hz sine in one channel reads -3.01 LUFS")
+{
+    auto s = test::sine (997, 1.0, 10, 48000);
+    std::fill (s.right.begin(), s.right.end(), 0.0f);
+    NEAR (integratedOf (s, 48000), -3.01, 0.05);
+}
+
+TEST ("loudness: gating ignores silence (Tech 3341 case 5 shape)")
+{
+    // 20 s at -26, 20 s of silence, 20 s at -20: the silence never counts, the quieter part is gated
+    // relative to the louder. Expected value from the EBU suite's case 3/4 family.
+    test::Stereo s;
+    const auto a = test::sine (1000, std::pow (10.0, -36 / 20.0), 10, 48000);
+    const auto b = test::sine (1000, std::pow (10.0, -23 / 20.0), 60, 48000);
+    const auto c = test::sine (1000, std::pow (10.0, -36 / 20.0), 10, 48000);
+    for (const auto* part : { &a, &b, &c })
+    {
+        s.left.insert (s.left.end(), part->left.begin(), part->left.end());
+        s.right.insert (s.right.end(), part->right.begin(), part->right.end());
+    }
+    NEAR (integratedOf (s, 48000), -23.0, 0.1);
+}
+
+TEST ("true peak: a sine at a quarter of the rate, sampled 45 degrees off its peaks, reads 0 dBTP")
+{
+    const auto s = test::sine (12000, 1.0, 1, 48000, std::numbers::pi / 4);
+    float samplePeak = 0;
+    for (auto v : s.left)
+        samplePeak = std::max (samplePeak, std::abs (v));
+    NEAR (toDb (samplePeak), -3.01, 0.05);
+    const auto loud = measure (s.left.data(), s.right.data(), s.size(), 48000);
+    NEAR (loud.truePeak, 0.0, 0.25);
+}
+
+TEST ("EQ: the SVF bands answer exactly as the response the UI draws")
+{
+    constexpr double rate = 48000;
+    const std::array<std::tuple<BandType, double, double, double>, 5> bands { {
+        { BandType::bell, 1000, 6, 1.0 }, { BandType::lowShelf, 120, -4, 0.7 }, { BandType::highShelf, 8000, 3, 0.7 },
+        { BandType::lowCut, 40, 0, 0.7 }, { BandType::bell, 3000, -5, 2.5 },
+    } };
+    for (const auto& [type, f0, gain, q] : bands)
+        for (const double f : { 50.0, 200.0, 1000.0, 3000.0, 9000.0 })
+        {
+            Svf svf;
+            svf.set (type, f0, gain, q, rate);
+            // RMS against RMS: a sampled sine's peaks miss its crest by up to 0.17 dB at these rates.
+            double out = 0, in = 0;
+            const int n = (int) rate;
+            for (int i = 0; i < n; ++i)
+            {
+                const double x = std::sin (2 * std::numbers::pi * f * i / rate);
+                const double y = svf.process (x);
+                if (i > n / 2)
+                {
+                    out += y * y;
+                    in += x * x;
+                }
+            }
+            NEAR (10 * std::log10 (out / in), bandResponseDb (type, f0, gain, q, f, rate), 0.02);
+        }
+}
+
+TEST ("chain: latency is constant and an impulse comes out exactly that late")
+{
+    MasterChain chain;
+    chain.prepare (48000, 512);
+    const int latency = chain.latency();
+    CHECK (latency > 0 && latency < 200);
+    test::Stereo in;
+    in.left.assign (4096, 0.0f);
+    in.right.assign (4096, 0.0f);
+    in.left[100] = in.right[100] = 0.5f;
+    auto s = neutral();
+    s.eqOn = false;
+    chain.snapTo (s);
+    const auto out = run (chain, in, s, 512);
+    int at = 0;
+    for (int i = 0; i < out.size(); ++i)
+        if (std::abs (out.left[(size_t) i]) > std::abs (out.left[(size_t) at]))
+            at = i;
+    CHECK (at == 100 + latency);
+}
+
+TEST ("chain: neutral settings leave a mix as it was, only delayed")
+{
+    MasterChain chain;
+    chain.prepare (48000, 512);
+    auto s = neutral();
+    chain.snapTo (s);
+    const auto in = test::pink (0.25, 4, 48000);
+    const auto out = run (chain, in, s, 512);
+    const int latency = chain.latency();
+    double err = 0, sig = 0;
+    for (int i = 48000; i < in.size() - latency; ++i)
+    {
+        const double d = out.left[(size_t) (i + latency)] - in.left[(size_t) i];
+        err += d * d;
+        sig += (double) in.left[(size_t) i] * in.left[(size_t) i];
+    }
+    // The 20 Hz low cut and the oversampler's filters are all that may differ.
+    CHECK (10 * std::log10 (err / sig) < -30);
+}
+
+TEST ("chain: the limiter holds the true-peak ceiling with 18 dB of gain")
+{
+    MasterChain chain;
+    chain.prepare (44100, 512);
+    auto s = neutral();
+    s.gainDb = 18;
+    s.ceilingDb = -1;
+    chain.snapTo (s);
+    auto in = test::pink (0.3, 6, 44100, 7);
+    const auto kick = test::sine (55, 0.6, 6, 44100);
+    for (int i = 0; i < in.size(); ++i)
+        if ((i / 11025) % 2 == 0)
+        {
+            in.left[(size_t) i] += kick.left[(size_t) i];
+            in.right[(size_t) i] += kick.right[(size_t) i];
+        }
+    const auto out = run (chain, in, s, 512);
+    float samplePeak = 0;
+    for (int i = 0; i < out.size(); ++i)
+        samplePeak = std::max ({ samplePeak, std::abs (out.left[(size_t) i]), std::abs (out.right[(size_t) i]) });
+    CHECK (toDb (samplePeak) <= -1.0 + 1e-3);
+    const auto loud = measure (out.left.data(), out.right.data(), out.size(), 44100);
+    CHECK (loud.truePeak <= -1.0 + 0.3);
+}
+
+TEST ("chain: the same input gives the same output whatever the host's block size")
+{
+    auto s = neutral();
+    s.bands[3].gain = 4;
+    s.punch = 0.5;
+    s.stereoOn = true;
+    s.glueAmount = 0.6;
+    s.glueRef = -18;
+    s.sideDb = { -12, -2, 2, 3 };
+    s.gainDb = 10;
+    s.drive = 0.4;
+    const auto in = test::pink (0.2, 3, 48000, 3);
+    MasterChain a, b;
+    a.prepare (48000, 4096);
+    b.prepare (48000, 4096);
+    a.snapTo (s);
+    b.snapTo (s);
+    const auto x = run (a, in, s, 64);
+    const auto y = run (b, in, s, 517);
+    double worst = 0;
+    for (int i = 0; i < in.size(); ++i)
+        worst = std::max (worst, (double) std::abs (x.left[(size_t) i] - y.left[(size_t) i]));
+    CHECK (worst < 1e-5);
+}
+
+TEST ("chain: MONO on the LOW band removes the side under 150 Hz")
+{
+    MasterChain chain;
+    chain.prepare (48000, 512);
+    auto s = neutral();
+    s.stereoOn = true;
+    s.sideDb = { kSideMonoDb, 0, 0, 0 };
+    chain.snapTo (s);
+    // 60 Hz in the left channel only: all of it is side and mid in equal parts.
+    auto in = test::sine (60, 0.5, 3, 48000);
+    std::fill (in.right.begin(), in.right.end(), 0.0f);
+    const auto out = run (chain, in, s, 512);
+    double side = 0, mid = 0;
+    for (int i = 96000; i < out.size(); ++i)
+    {
+        const double m = 0.5 * (out.left[(size_t) i] + out.right[(size_t) i]), sd = 0.5 * (out.left[(size_t) i] - out.right[(size_t) i]);
+        mid += m * m;
+        side += sd * sd;
+    }
+    CHECK (10 * std::log10 (side / mid) < -20);
+}
+
+TEST ("chain: STEREO at unity keeps the image (every band and the mid share one phase)")
+{
+    MasterChain chain;
+    chain.prepare (48000, 512);
+    auto s = neutral();
+    s.stereoOn = true;
+    chain.snapTo (s);
+    auto in = test::pink (0.25, 3, 48000, 5);
+    // Mostly mid with a little side: a real mix's image.
+    for (int i = 0; i < in.size(); ++i)
+        in.right[(size_t) i] = 0.8f * in.left[(size_t) i] + 0.2f * in.right[(size_t) i];
+    const auto out = run (chain, in, s, 512);
+    const auto sideOverMid = [] (const test::Stereo& x, int from)
+    {
+        double m = 0, sd = 0;
+        for (int i = from; i < x.size(); ++i)
+        {
+            const double a = 0.5 * (x.left[(size_t) i] + x.right[(size_t) i]), b = 0.5 * (x.left[(size_t) i] - x.right[(size_t) i]);
+            m += a * a;
+            sd += b * b;
+        }
+        return 10 * std::log10 (sd / m);
+    };
+    NEAR (sideOverMid (out, 48000), sideOverMid (in, 48000), 0.2);
+}
+
+TEST ("sound: limiting sustained bass adds little ripple at 3, 6 and 9 dB of reduction")
+{
+    constexpr std::array<double, 3> drivenThd { -34.5, -27.5, -19.1 };
+    constexpr std::array<double, 3> drivenImd { -26.0, -18.9, -9.5 };
+    for (size_t i = 0; i < drivenThd.size(); ++i)
+    {
+        const double gr = 3.0 * (double) (i + 1);
+        for (double drive : { 0., 0.35 })
+        {
+            const auto v = lab::distortion (gr, drive);
+            NEAR (v.grBass, gr, 0.10);
+            NEAR (v.grMid, gr, 0.10);
+            NEAR (v.grImd, gr, 0.10);
+            CHECK (v.bass < (drive == 0 ? -110 : drivenThd[i]));
+            CHECK (v.mid < (drive == 0 ? -110 : drivenThd[i]));
+            CHECK (v.imd < (drive == 0 ? -85 : drivenImd[i]));
+        }
+    }
+}
+
+TEST ("sound: DRIVE suppresses folded treble at both project rates")
+{
+    constexpr std::array<int, 3> freq { 5903, 10007, 14503 };
+    constexpr std::array<double, 3> limit { -90, -80, -52 };
+    for (int hz : { 44100, 48000 })
+        for (size_t i = 0; i < freq.size(); ++i)
+        {
+            const auto v = lab::alias (hz, freq[i]);
+            CHECK (v.db < limit[i]);
+            CHECK (v.gr < 0.01);
+        }
+}
+
+TEST ("sound: linked bass recovers between house kicks")
+{
+    constexpr std::array<double, 3> maxSwing { 2.58, 4.95, 7.65 };
+    constexpr std::array<double, 3> minAt100 { -0.75, -1.55, -2.52 };
+    for (size_t i = 0; i < maxSwing.size(); ++i)
+    {
+        const double gr = 3.0 * (double) (i + 1);
+        const auto beat = lab::beatMetrics (gr);
+        NEAR (beat.gr, gr, 0.1);
+        CHECK (beat.swing < maxSwing[i]);
+        CHECK (beat.at100 > minAt100[i]);
+    }
+}
+
+TEST ("sound: PUNCH leaves steady bass clean and GLUE preserves its attack and recovery")
+{
+    const auto punch = lab::dynamics (true);
+    CHECK (punch.bass < -105);
+    CHECK (punch.onset > 4.5 && punch.onset < 6.5);
+    CHECK (std::abs (punch.middle) < 0.15 && std::abs (punch.tail) < 0.15);
+    const auto glue = lab::dynamics (false);
+    CHECK (glue.bass < -50);
+    NEAR (glue.onset, -2.1, 0.3);
+    NEAR (glue.middle, -11.55, 0.3);
+    NEAR (glue.tail, -10.0, 0.3);
+    NEAR (glue.settled, -0.57, 0.15);
+}
+
+TEST ("sound: reconstructed treble bursts respect the selected ceiling")
+{
+    for (int hz : { 44100, 48000, 96000 })
+    {
+        const double error = lab::ceilingMargin (hz);
+        CHECK (error <= 0.0 && error > -0.35);
+    }
+}
+
+TEST ("sound: host delay and actual impulse alignment retain the original sample count")
+{
+    for (int hz : { 8000, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 192000 })
+        for (bool enabled : { false, true })
+        {
+            auto s = lab::isolated();
+            s.limitOn = enabled;
+            s.drive = 0.6;
+            auto in = test::Stereo { std::vector<float> (2048), std::vector<float> (2048) };
+            in.left[100] = in.right[100] = 0.1f;
+            const auto out = lab::process (std::move (in), s, hz);
+            CHECK (out.latency == 55 + (int) std::lround (0.0015 * hz));
+            const auto& left = out.audio.left;
+            CHECK (std::max_element (left.begin(), left.end()) - left.begin() == 100 + out.latency);
+        }
+}

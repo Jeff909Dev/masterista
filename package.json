@@ -1,0 +1,17 @@
+{
+  "name": "masterista",
+  "version": "1.0.0",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "plugin:setup": "node plugin/scripts/setup-juce.mjs",
+    "plugin:build": "node plugin/scripts/build-plugin.mjs",
+    "plugin:full": "node plugin/scripts/build-plugin.mjs --full",
+    "plugin:test": "node plugin/scripts/run-tests.mjs",
+    "installer": "node plugin/installer/mac/build-installer.mjs",
+    "icon": "node plugin/scripts/make-icon.mjs",
+    "windows": "node plugin/scripts/download-windows.mjs",
+    "check:real": "node plugin/scripts/check-real.mjs"
+  }
+}

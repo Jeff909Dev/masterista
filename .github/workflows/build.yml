@@ -1,0 +1,155 @@
+name: Build
+
+# Windows can only be built on Windows: this is where the Windows installer comes from. The macOS
+# job builds the same .pkg `npm run installer` builds on a developer's Mac, so both stay green together.
+# release.yml calls it on a version tag and publishes what it uploads.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      # The WebView2 SDK headers and WebView2Loader.dll (JUCE's FindWebView2 looks in the NuGet
+      # folder of the user). Version pinned as Stepista's.
+      - name: WebView2 SDK
+        shell: powershell
+        run: |
+          Register-PackageSource -ProviderName NuGet -Name nugetRepository -Location https://www.nuget.org/api/v2 -Force -ErrorAction SilentlyContinue
+          Install-Package Microsoft.Web.WebView2 -Scope CurrentUser -RequiredVersion 1.0.3485.44 -Source nugetRepository -Force
+
+      - name: UI checks
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run type-check
+          npm --prefix ui run lint
+          npm --prefix ui test
+
+      - name: C++ tests
+        run: node plugin/scripts/run-tests.mjs
+
+      - name: Build VST3 and Standalone with the UI
+        run: node plugin/scripts/build-plugin.mjs --ui
+
+      - name: Check the WebView2 loader and the licence notices ship with each binary
+        shell: pwsh
+        run: |
+          $base = "plugin\build\Masterista_artefacts\Release"
+          foreach ($dll in @("$base\VST3\Masterista.vst3\Contents\x86_64-win\WebView2Loader.dll", "$base\Standalone\WebView2Loader.dll")) {
+            if (-not (Test-Path $dll)) { Write-Error "missing $dll"; exit 1 }
+            $sig = Get-AuthenticodeSignature $dll
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*Microsoft Corporation*') { Write-Error "unsigned $dll"; exit 1 }
+            Write-Host "ok $dll"
+          }
+          foreach ($notice in @("$base\VST3\Masterista.vst3\Contents\Resources\Licenses\Source.txt", "$base\Standalone\Licenses\Source.txt")) {
+            if (-not (Select-String -Path $notice -Pattern "https://github.com/" -Quiet)) { Write-Error "no source notice in $notice"; exit 1 }
+            Write-Host "ok $notice"
+          }
+
+      # pluginval loads the VST3 as a host does: instances, processing with parameter changes from
+      # other threads, state round trips, the editor opened and closed.
+      - name: pluginval
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip" -OutFile pluginval.zip
+          Expand-Archive pluginval.zip -DestinationPath pluginval -Force
+          # pluginval.exe is a GUI-subsystem program: PowerShell's `&` returns at once without waiting for
+          # it (the first run "passed" while the Editor test was still starting). Start-Process -Wait does.
+          New-Item -ItemType Directory -Force -Path pluginval-logs | Out-Null
+          $pvArgs = @("--strictness-level", "5", "--validate-in-process", "--timeout-ms", "120000", "--output-dir", "pluginval-logs", "plugin\build\Masterista_artefacts\Release\VST3\Masterista.vst3")
+          $p = Start-Process -FilePath "pluginval\pluginval.exe" -ArgumentList $pvArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput pluginval-logs\stdout.txt
+          Get-Content pluginval-logs\stdout.txt
+          Write-Host "pluginval exit code: $($p.ExitCode)"
+          if (-not (Select-String -Path pluginval-logs\stdout.txt -Pattern "Starting tests in: pluginval / Plugin state" -Quiet)) { Write-Error "pluginval stopped before its state tests"; exit 1 }
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          $version = (Get-Content shared/product.json | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          & $iscc "/DAppVersion=$version" "/DSourceDir=$PWD\plugin\build\Masterista_artefacts\Release" "/DOutputDir=$PWD\dist" plugin\installer\win\Masterista.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path plugin\build\Masterista_artefacts\Release\VST3\Masterista.vst3 -DestinationPath "dist\Masterista-$version-Windows-VST3.zip" -Force
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Masterista-Windows
+          path: dist/*
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pluginval-logs
+          path: pluginval-logs/
+          retention-days: 14
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: UI checks
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run type-check
+          npm --prefix ui run lint
+          npm --prefix ui test
+
+      - name: C++ tests
+        run: node plugin/scripts/run-tests.mjs
+
+      - name: Universal installer
+        run: npm run installer
+
+      - name: Audio Unit validation
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          ditto plugin/build-universal/Masterista_artefacts/Release/AU/Masterista.component ~/Library/Audio/Plug-Ins/Components/Masterista.component
+          killall -9 AudioComponentRegistrar || true
+          auval -v aufx Mstr Stpa
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Masterista-macOS
+          path: dist/*.pkg
+          retention-days: 30

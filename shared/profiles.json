@@ -1,0 +1,484 @@
+{
+  "about": "Presets are goals, not settings. Each family is a genre's measured target: `bands` is the long-term tonal balance as third-octave power in dB relative to the 500 Hz-2 kHz region (sub 20-60, bass 60-250, lowMid 250-500, mid 500-2k, hiMid 2-6k, air 6-20k), `side` the side-minus-mid level per stereo band (LOW <150 Hz, LOW MID 150-600, HIGH MID 600-3k, HIGH >3k; null keeps the band as it is, 'mono' folds it), `psr` the true peak over the loudest short-term loudness, `glueGr` the gain reduction the glue aims at on the loud section, `clip` the drive, `loudness` the loudest 3 s in LUFS short-term and `ceiling` the true-peak ceiling. Characters bend a family: dB moves of the target (sub, low, lowMid, presence, air) and offsets for punch, glue, drive, width and loudness. Sources: docs/research.md. `curve` names a measured balance from `curves` (third-octave dB at the 31 ISO centres from 20 Hz, normalised at 250 Hz-4 kHz) that replaces `bands`, bent by the family's `shape` like a character. The `club` curve is the median of 39 commercial house, tech-house and afro-house masters (docs/research.md § Calibration).",
+  "families": [
+    {
+      "id": "house",
+      "name": "House",
+      "bands": [
+        8,
+        8,
+        2,
+        0,
+        -3,
+        -8
+      ],
+      "side": [
+        "mono",
+        -9,
+        -6.5,
+        -6
+      ],
+      "psr": 7.5,
+      "punch": 0.15,
+      "glueMode": "dynamic",
+      "glueGr": 1.5,
+      "clip": 0.25,
+      "loudness": -7,
+      "ceiling": -0.5,
+      "characters": [
+        "balanced",
+        "warm-deep",
+        "bright-punchy",
+        "loud-tight",
+        "wide-airy"
+      ],
+      "curve": "club"
+    },
+    {
+      "id": "tech-house",
+      "name": "Tech House",
+      "bands": [
+        8.5,
+        8,
+        1.5,
+        0,
+        -3,
+        -8
+      ],
+      "side": [
+        "mono",
+        -9.5,
+        -7,
+        -6
+      ],
+      "psr": 7,
+      "punch": 0.25,
+      "glueMode": "dynamic",
+      "glueGr": 1.5,
+      "clip": 0.3,
+      "loudness": -7,
+      "ceiling": -0.5,
+      "characters": [
+        "balanced",
+        "subby-heavy",
+        "loud-tight",
+        "bright-punchy",
+        "dynamic-open"
+      ],
+      "curve": "club",
+      "shape": {
+        "sub": 0.5
+      }
+    },
+    {
+      "id": "techno",
+      "name": "Techno",
+      "bands": [
+        8.5,
+        8,
+        2,
+        0,
+        -3,
+        -8.5
+      ],
+      "side": [
+        "mono",
+        -10,
+        -7.5,
+        -6.5
+      ],
+      "psr": 7,
+      "punch": 0.2,
+      "glueMode": "dynamic",
+      "glueGr": 1.5,
+      "clip": 0.3,
+      "loudness": -7,
+      "ceiling": -0.5,
+      "characters": [
+        "balanced",
+        "subby-heavy",
+        "loud-tight",
+        "warm-deep",
+        "dynamic-open"
+      ],
+      "curve": "club",
+      "shape": {
+        "sub": 0.5,
+        "air": -1.5,
+        "presence": -0.5
+      }
+    },
+    {
+      "id": "edm",
+      "name": "EDM",
+      "bands": [
+        6,
+        8,
+        2,
+        0,
+        -3,
+        -7
+      ],
+      "side": [
+        "mono",
+        -9,
+        -6,
+        -4.5
+      ],
+      "psr": 6,
+      "punch": 0.1,
+      "glueMode": "tight",
+      "glueGr": 2,
+      "clip": 0.35,
+      "loudness": -6,
+      "ceiling": -0.5,
+      "characters": [
+        "balanced",
+        "loud-tight",
+        "bright-punchy",
+        "wide-airy",
+        "subby-heavy"
+      ],
+      "curve": "club",
+      "shape": {
+        "sub": -2,
+        "presence": 0.5,
+        "air": 0.5
+      }
+    },
+    {
+      "id": "hip-hop",
+      "name": "Hip Hop",
+      "bands": [
+        10,
+        10,
+        3,
+        0,
+        -2,
+        -5.5
+      ],
+      "side": [
+        "mono",
+        -13,
+        -10,
+        -7.5
+      ],
+      "psr": 7,
+      "punch": 0.2,
+      "glueMode": "dynamic",
+      "glueGr": 2,
+      "clip": 0.3,
+      "loudness": -7,
+      "ceiling": -1,
+      "characters": [
+        "balanced",
+        "subby-heavy",
+        "warm-deep",
+        "loud-tight",
+        "smooth-polished"
+      ]
+    },
+    {
+      "id": "pop",
+      "name": "Pop",
+      "bands": [
+        5,
+        8,
+        3,
+        0,
+        -2,
+        -6
+      ],
+      "side": [
+        "mono",
+        -10,
+        -7,
+        -4.5
+      ],
+      "psr": 8,
+      "punch": 0.1,
+      "glueMode": "light",
+      "glueGr": 1.5,
+      "clip": 0.2,
+      "loudness": -7,
+      "ceiling": -1,
+      "characters": [
+        "balanced",
+        "bright-punchy",
+        "dynamic-open",
+        "smooth-polished",
+        "wide-airy"
+      ]
+    },
+    {
+      "id": "rock",
+      "name": "Rock",
+      "bands": [
+        -1,
+        7.5,
+        3.5,
+        0,
+        -2.5,
+        -7
+      ],
+      "side": [
+        -14,
+        -11,
+        -8,
+        -5.5
+      ],
+      "psr": 8,
+      "punch": 0.2,
+      "glueMode": "light",
+      "glueGr": 2,
+      "clip": 0.3,
+      "loudness": -8,
+      "ceiling": -1,
+      "characters": [
+        "balanced",
+        "warm-deep",
+        "bright-punchy",
+        "loud-tight",
+        "vintage-controlled"
+      ]
+    },
+    {
+      "id": "acoustic",
+      "name": "Acoustic",
+      "bands": [
+        2,
+        6,
+        3,
+        0,
+        -3,
+        -9
+      ],
+      "side": [
+        null,
+        -11,
+        -8,
+        -6
+      ],
+      "psr": 12,
+      "punch": 0,
+      "glueMode": "light",
+      "glueGr": 1,
+      "clip": 0.05,
+      "loudness": -12,
+      "ceiling": -1,
+      "characters": [
+        "balanced",
+        "warm-deep",
+        "dynamic-open",
+        "smooth-polished",
+        "wide-airy"
+      ]
+    },
+    {
+      "id": "lo-fi",
+      "name": "Lo-fi",
+      "bands": [
+        4,
+        8.5,
+        3.5,
+        0,
+        -4,
+        -12
+      ],
+      "side": [
+        "mono",
+        -12,
+        -9,
+        -7
+      ],
+      "psr": 9,
+      "punch": -0.1,
+      "glueMode": "light",
+      "glueGr": 2.5,
+      "clip": 0.5,
+      "loudness": -9,
+      "ceiling": -1,
+      "characters": [
+        "balanced",
+        "vintage-controlled",
+        "warm-deep",
+        "smooth-polished",
+        "dynamic-open"
+      ]
+    },
+    {
+      "id": "streaming",
+      "name": "Streaming",
+      "bands": [
+        4.5,
+        7.5,
+        3,
+        0,
+        -2,
+        -6
+      ],
+      "side": [
+        "mono",
+        -11,
+        -8,
+        -5.5
+      ],
+      "psr": 10,
+      "punch": 0.1,
+      "glueMode": "light",
+      "glueGr": 1.5,
+      "clip": 0.1,
+      "loudness": -10,
+      "ceiling": -1,
+      "characters": [
+        "balanced",
+        "warm-deep",
+        "bright-punchy",
+        "dynamic-open",
+        "smooth-polished"
+      ]
+    }
+  ],
+  "characters": [
+    {
+      "id": "balanced",
+      "name": "Balanced",
+      "tone": {}
+    },
+    {
+      "id": "warm-deep",
+      "name": "Warm and Deep",
+      "tone": {
+        "sub": 1,
+        "low": 1.5,
+        "presence": -0.5,
+        "air": -1.5
+      },
+      "drive": 0.1
+    },
+    {
+      "id": "bright-punchy",
+      "name": "Bright and Punchy",
+      "tone": {
+        "presence": 1,
+        "air": 1.5
+      },
+      "punch": 0.3,
+      "glue": -0.5
+    },
+    {
+      "id": "loud-tight",
+      "name": "Loud and Tight",
+      "tone": {
+        "lowMid": -0.5
+      },
+      "glueMode": "tight",
+      "glue": 0.5,
+      "drive": 0.15,
+      "punch": -0.1,
+      "loudness": 1,
+      "psr": -1
+    },
+    {
+      "id": "dynamic-open",
+      "name": "Dynamic and Open",
+      "tone": {
+        "lowMid": -0.5,
+        "air": 0.5
+      },
+      "glueMode": "light",
+      "glue": -0.5,
+      "punch": 0.25,
+      "loudness": -1,
+      "psr": 1.5
+    },
+    {
+      "id": "subby-heavy",
+      "name": "Subby and Heavy",
+      "tone": {
+        "sub": 2.5,
+        "low": 1
+      },
+      "glueMode": "dynamic",
+      "drive": 0.1
+    },
+    {
+      "id": "smooth-polished",
+      "name": "Smooth and Polished",
+      "tone": {
+        "lowMid": -0.5,
+        "presence": -1.5,
+        "air": 0.5
+      },
+      "glueMode": "dynamic",
+      "punch": -0.15
+    },
+    {
+      "id": "wide-airy",
+      "name": "Wide and Airy",
+      "tone": {
+        "air": 1.5,
+        "presence": 0.5
+      },
+      "width": [
+        0,
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "id": "vintage-controlled",
+      "name": "Vintage and Controlled",
+      "tone": {
+        "lowMid": 1,
+        "air": -3
+      },
+      "glueMode": "light",
+      "glue": 0.5,
+      "drive": 0.3,
+      "width": [
+        0,
+        -1,
+        -1.5,
+        -1.5
+      ],
+      "loudness": -1
+    }
+  ],
+  "curves": {
+    "club": [
+      -21,
+      -15.5,
+      -3.5,
+      7,
+      13.3,
+      11.9,
+      8.9,
+      8.2,
+      6.6,
+      4.1,
+      3.5,
+      1.5,
+      0,
+      0.1,
+      1,
+      0.2,
+      0,
+      0.5,
+      0,
+      -0.3,
+      0.1,
+      -1,
+      -2,
+      -1,
+      -1,
+      -0.6,
+      -0.5,
+      -1.6,
+      -4.4,
+      -10.4,
+      -24
+    ]
+  }
+}

@@ -1,0 +1,338 @@
+[
+ {
+  "id": "bypass",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 0
+ },
+ {
+  "id": "eq.on",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 1
+ },
+ {
+  "id": "eq.mix",
+  "kind": "float",
+  "min": 0,
+  "max": 1.5,
+  "default": 1
+ },
+ {
+  "id": "eq.1.on",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 1
+ },
+ {
+  "id": "eq.1.freq",
+  "kind": "float",
+  "min": 20,
+  "max": 20000,
+  "default": 20
+ },
+ {
+  "id": "eq.1.gain",
+  "kind": "float",
+  "min": -12,
+  "max": 12,
+  "default": 0
+ },
+ {
+  "id": "eq.1.q",
+  "kind": "float",
+  "min": 0.3,
+  "max": 6,
+  "default": 0.7
+ },
+ {
+  "id": "eq.2.on",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 1
+ },
+ {
+  "id": "eq.2.freq",
+  "kind": "float",
+  "min": 20,
+  "max": 20000,
+  "default": 100
+ },
+ {
+  "id": "eq.2.gain",
+  "kind": "float",
+  "min": -12,
+  "max": 12,
+  "default": 0
+ },
+ {
+  "id": "eq.2.q",
+  "kind": "float",
+  "min": 0.3,
+  "max": 6,
+  "default": 0.7
+ },
+ {
+  "id": "eq.3.on",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 1
+ },
+ {
+  "id": "eq.3.freq",
+  "kind": "float",
+  "min": 20,
+  "max": 20000,
+  "default": 250
+ },
+ {
+  "id": "eq.3.gain",
+  "kind": "float",
+  "min": -12,
+  "max": 12,
+  "default": 0
+ },
+ {
+  "id": "eq.3.q",
+  "kind": "float",
+  "min": 0.3,
+  "max": 6,
+  "default": 1
+ },
+ {
+  "id": "eq.4.on",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 1
+ },
+ {
+  "id": "eq.4.freq",
+  "kind": "float",
+  "min": 20,
+  "max": 20000,
+  "default": 800
+ },
+ {
+  "id": "eq.4.gain",
+  "kind": "float",
+  "min": -12,
+  "max": 12,
+  "default": 0
+ },
+ {
+  "id": "eq.4.q",
+  "kind": "float",
+  "min": 0.3,
+  "max": 6,
+  "default": 1
+ },
+ {
+  "id": "eq.5.on",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 1
+ },
+ {
+  "id": "eq.5.freq",
+  "kind": "float",
+  "min": 20,
+  "max": 20000,
+  "default": 2500
+ },
+ {
+  "id": "eq.5.gain",
+  "kind": "float",
+  "min": -12,
+  "max": 12,
+  "default": 0
+ },
+ {
+  "id": "eq.5.q",
+  "kind": "float",
+  "min": 0.3,
+  "max": 6,
+  "default": 1
+ },
+ {
+  "id": "eq.6.on",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 1
+ },
+ {
+  "id": "eq.6.freq",
+  "kind": "float",
+  "min": 20,
+  "max": 20000,
+  "default": 5000
+ },
+ {
+  "id": "eq.6.gain",
+  "kind": "float",
+  "min": -12,
+  "max": 12,
+  "default": 0
+ },
+ {
+  "id": "eq.6.q",
+  "kind": "float",
+  "min": 0.3,
+  "max": 6,
+  "default": 1
+ },
+ {
+  "id": "eq.7.on",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 1
+ },
+ {
+  "id": "eq.7.freq",
+  "kind": "float",
+  "min": 20,
+  "max": 20000,
+  "default": 10000
+ },
+ {
+  "id": "eq.7.gain",
+  "kind": "float",
+  "min": -12,
+  "max": 12,
+  "default": 0
+ },
+ {
+  "id": "eq.7.q",
+  "kind": "float",
+  "min": 0.3,
+  "max": 6,
+  "default": 0.7
+ },
+ {
+  "id": "punch.on",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 1
+ },
+ {
+  "id": "punch.amount",
+  "kind": "float",
+  "min": -1,
+  "max": 1,
+  "default": 0
+ },
+ {
+  "id": "glue.on",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 1
+ },
+ {
+  "id": "glue.mode",
+  "kind": "choice",
+  "min": 0,
+  "max": 2,
+  "default": 0
+ },
+ {
+  "id": "glue.amount",
+  "kind": "float",
+  "min": 0,
+  "max": 1,
+  "default": 0
+ },
+ {
+  "id": "glue.schp",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 1
+ },
+ {
+  "id": "stereo.on",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 1
+ },
+ {
+  "id": "stereo.1",
+  "kind": "float",
+  "min": -12,
+  "max": 8,
+  "default": 0
+ },
+ {
+  "id": "stereo.2",
+  "kind": "float",
+  "min": -12,
+  "max": 8,
+  "default": 0
+ },
+ {
+  "id": "stereo.3",
+  "kind": "float",
+  "min": -12,
+  "max": 8,
+  "default": 0
+ },
+ {
+  "id": "stereo.4",
+  "kind": "float",
+  "min": -12,
+  "max": 8,
+  "default": 0
+ },
+ {
+  "id": "limit.on",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 1
+ },
+ {
+  "id": "limit.gain",
+  "kind": "float",
+  "min": -12,
+  "max": 30,
+  "default": 0
+ },
+ {
+  "id": "limit.drive",
+  "kind": "float",
+  "min": 0,
+  "max": 1,
+  "default": 0
+ },
+ {
+  "id": "limit.ceiling",
+  "kind": "float",
+  "min": -3,
+  "max": 0,
+  "default": -1
+ },
+ {
+  "id": "limit.tp",
+  "kind": "bool",
+  "min": 0,
+  "max": 1,
+  "default": 1
+ },
+ {
+  "id": "limit.target",
+  "kind": "choice",
+  "min": 0,
+  "max": 6,
+  "default": 3
+ }
+]

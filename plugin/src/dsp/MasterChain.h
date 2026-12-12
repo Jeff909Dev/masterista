@@ -1,0 +1,103 @@
+#pragma once
+
+// The mastering chain, in this order: EQ → PUNCH → GLUE → STEREO → GAIN → DRIVE → LIMIT.
+// One instance plays in the plug-in; the assistant runs others offline on a captured section to
+// find the gain that reaches the loudness goal. prepare() allocates, process() never does.
+
+#include "Filters.h"
+#include "Loudness.h"
+
+#include <juce_dsp/juce_dsp.h>
+
+#include <array>
+#include <atomic>
+#include <memory>
+#include <vector>
+
+namespace mst
+{
+
+inline constexpr int kEqBands = 7;
+/** The band types, fixed: a low cut, a low shelf, four bells and a high shelf. */
+inline constexpr std::array<BandType, kEqBands> kBandTypes {
+    BandType::lowCut, BandType::lowShelf, BandType::bell, BandType::bell, BandType::bell, BandType::bell, BandType::highShelf
+};
+
+inline constexpr int kStereoBands = 4;
+/** The stereo bands' edges: LOW 20-150 Hz, LOW MID 150-600 Hz, HIGH MID 600 Hz-3 kHz, HIGH 3-20 kHz. */
+inline constexpr std::array<double, kStereoBands - 1> kStereoSplits { 150, 600, 3000 };
+/** At or below this a stereo band is mono: its side is removed entirely. */
+inline constexpr double kSideMonoDb = -12, kSideMaxDb = 8;
+
+enum class GlueMode { light, dynamic, tight };
+
+struct EqBand
+{
+    bool on = true;
+    double freq = 1000, gain = 0, q = 0.7;
+};
+
+/** What the chain plays, as plain values. The processor fills it from the parameters each block. */
+struct ChainSettings
+{
+    bool eqOn = true;
+    double eqMix = 1;                     // 0..1.5: scales every bell and shelf
+    std::array<EqBand, kEqBands> bands {};
+
+    bool punchOn = true;
+    double punch = 0;                     // -1 (softer) .. +1 (more punch)
+
+    bool glueOn = true;
+    GlueMode glueMode = GlueMode::light;
+    double glueAmount = 0;                // 0..1
+    bool glueScHp = true;                 // the detector hears nothing under 250 Hz
+    double glueRef = -8;                  // the section's loud level at the glue's input, dB
+
+    bool stereoOn = true;
+    std::array<double, kStereoBands> sideDb {};   // kSideMonoDb .. kSideMaxDb
+
+    bool limitOn = true;
+    double gainDb = 0;                    // into the limiter: what reaches the loudness goal
+    double drive = 0;                     // 0..1, saturation before the limiter
+    double ceilingDb = -1;
+    bool truePeak = true;
+};
+
+/** The chain's meters for one block. */
+struct ChainMeters
+{
+    float glueGrDb = 0, limitGrDb = 0, punchDb = 0;
+};
+
+class MasterChain
+{
+public:
+    MasterChain();
+    ~MasterChain();
+
+    void prepare (double sampleRate, int maxBlock);
+    void reset();
+    /** Jumps every smoothed value to `s`, as the offline solver needs. */
+    void snapTo (const ChainSettings& s);
+    /** Constant: lookahead + true-peak interpolation + oversampling. */
+    int latency() const noexcept { return latencySamples; }
+
+    /** In place. `meters` gets this call's deepest reductions. */
+    void process (float* left, float* right, int n, const ChainSettings& s, ChainMeters& meters) noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+    int latencySamples = 0;
+};
+
+/** The static curve of the glue: gain change in dB for a detector level, and its mode's timing. */
+struct GlueShape
+{
+    double ratio, attackMs, releaseMs, kneeDb;
+};
+GlueShape glueShape (GlueMode mode) noexcept;
+double glueThreshold (double ref, double amount) noexcept;
+double glueGainDb (double levelDb, double thresholdDb, const GlueShape& shape) noexcept;
+
+} // namespace mst

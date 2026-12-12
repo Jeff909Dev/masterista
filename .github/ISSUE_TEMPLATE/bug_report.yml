@@ -1,0 +1,33 @@
+name: Bug report
+description: Something in Masterista does not work as described.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Masterista version
+      description: The release you downloaded (the version beside the name in the plug-in's header), or the commit if you built it yourself.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System, host and format
+      description: Your OS and version, Apple silicon or Intel, the DAW and its version, and VST3, AU or Standalone.
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Include the goal you chose, your sample rate and buffer size.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        The end of ~/Library/Logs/Masterista/Masterista.log (macOS) or %APPDATA%\Masterista\Logs\Masterista.log (Windows).
+        Logs can contain your name, your home folder path or your device names, so edit those out first.
+      render: text

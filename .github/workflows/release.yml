@@ -1,0 +1,71 @@
+name: Release
+
+# A version tag (vX.Y.Z, the version in shared/product.json) builds the macOS and Windows installers with
+# build.yml, hashes and attests them, and opens a DRAFT release: a person checks it, then publishes it.
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: The tag matches every version file
+        run: |
+          version=$(node -p "require('./shared/product.json').version")
+          for file in package.json ui/package.json; do
+            test "$(node -p "require('./$file').version")" = "$version" || { echo "::error::$file is not $version"; exit 1; }
+          done
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "::error::tag $GITHUB_REF_NAME, shared/product.json says $version"; exit 1; }
+
+  build:
+    needs: version
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: Masterista-macOS
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: Masterista-Windows
+          path: dist
+      - name: Hash the installers
+        working-directory: dist
+        run: |
+          shasum -a 256 ./*-macOS.pkg ./*-Windows.exe ./*-Windows-VST3.zip | sed 's# \./# #' > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" -eq 3
+      - uses: actions/attest@v4
+        with:
+          subject-checksums: dist/SHA256SUMS.txt
+      - name: Open a draft for verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name=$(node -p "require('./shared/product.json').name")
+          sed "s/{name}/$name/g" .github/release-notes.md > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "$name $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes \
+            dist/*-macOS.pkg dist/*-Windows.exe dist/*-Windows-VST3.zip dist/SHA256SUMS.txt
