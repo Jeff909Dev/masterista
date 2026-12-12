@@ -23,6 +23,7 @@ jobs:
           for file in package.json ui/package.json; do
             test "$(node -p "require('./$file').version")" = "$version" || { echo "::error::$file is not $version"; exit 1; }
           done
+          grep -q "^project(Masterista VERSION $version " plugin/CMakeLists.txt || { echo "::error::plugin/CMakeLists.txt is not $version"; exit 1; }
           test "$GITHUB_REF_NAME" = "v$version" || { echo "::error::tag $GITHUB_REF_NAME, shared/product.json says $version"; exit 1; }
 
   build:
