@@ -6,6 +6,7 @@
 
 #include "Filters.h"
 #include "Loudness.h"
+#include "PunchMeter.h"
 
 #include <juce_dsp/juce_dsp.h>
 
@@ -73,6 +74,8 @@ struct ChainSettings
 struct ChainMeters
 {
     float glueGrDb = 0, limitGrDb = 0, punchDb = 0;
+    float presenceDb = 0;
+    PunchMeter* punchMeter = nullptr;  // only the live chain captures hits
 };
 
 class MasterChain

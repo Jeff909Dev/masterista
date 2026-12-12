@@ -1,5 +1,7 @@
 import { BAND_TYPES, EQ_BANDS, type BandType } from "@shared/contract";
 
+export const TYPE_LABEL: Record<BandType, string> = { lowCut: "LOW CUT", lowShelf: "LOW SHELF", bell: "BELL", highShelf: "HIGH SHELF" };
+
 /** One EQ band as the parameters hold it. */
 export type Band = { on: boolean; freq: number; gain: number; q: number };
 

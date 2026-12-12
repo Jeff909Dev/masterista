@@ -35,17 +35,25 @@ function sameSettings(a: EngineState["params"], b: EngineState["params"]) {
 // Opening the native chooser and starting capture both return before any edits change.
 // Only offer undo once the engine applies settings and clears EDITED on the same slot.
 export function appliedChange(cmd: Command, before: EngineState, after: EngineState): string {
-  if (!before.preset.modified || after.preset.modified || before.slot !== after.slot ||
-      !after.history.canUndo || after.history.canRedo || sameSettings(before.params, after.params)) return "";
+  const label = after.history.undoLabel;
+  if (!label || before.slot !== after.slot || !after.history.canUndo || after.history.canRedo) return "";
+  if (cmd.type === "slot.copy") {
+    const target = before.slot === "a" ? "b" : "a";
+    const old = before.slots[target];
+    const next = after.slots[target];
+    return (!old.hasSettings || old.differs) && next.hasSettings && !next.differs
+      ? `${label} · ${before.slot.toUpperCase()} → ${target.toUpperCase()}` : "";
+  }
+  if (!before.preset.modified || after.preset.modified || sameSettings(before.params, after.params)) return "";
+  const replaced = `${label} · edits replaced`;
   switch (cmd.type) {
     case "preset.load":
-      if (cmd.id !== after.preset.id) return "";
-      return cmd.id === before.preset.id ? "Goal reapplied" : "Goal applied";
+      return cmd.id === after.preset.id ? replaced : "";
     case "analysis.start":
-      return after.analysis.phase === "solving" || after.analysis.phase === "ready" ? "Analysis applied" : "";
+      return after.analysis.phase === "solving" || after.analysis.phase === "ready" ? replaced : "";
     case "reference.choose":
     case "reference.file":
-      return after.preset.id === REFERENCE_ID ? "Reference applied" : "";
+      return after.preset.id === REFERENCE_ID ? replaced : "";
     default:
       return "";
   }
@@ -85,10 +93,10 @@ export function useEngineConnection(win: HostWindow): EngineView {
           const sameTarget = (["tone", "tolerance", "side"] as const).every(k =>
             next.target[k].length === target[k].length && next.target[k].every((v, i) => v === target[k][i]));
           next = { ...next, params: sameParams ? params : next.params, target: sameTarget ? target : next.target };
-          if (pending.current && prev.preset.modified && !next.preset.modified) {
+          if (pending.current && (pending.current.type === "slot.copy" || (prev.preset.modified && !next.preset.modified))) {
             setReplacement(appliedChange(pending.current, prev, next));
             pending.current = null;
-          } else if (next.preset.modified || prev.slot !== next.slot || !next.history.canUndo) {
+          } else if ((!prev.preset.modified && next.preset.modified) || prev.slot !== next.slot || !next.history.canUndo || prev.history.undoLabel !== next.history.undoLabel) {
             setReplacement("");
           }
         }
@@ -109,7 +117,7 @@ export function useEngineConnection(win: HostWindow): EngineView {
 
   const send = useMemo<Send>(() => async (cmd) => {
     switch (cmd.type) {
-      case "preset.load": case "analysis.start": case "reference.choose": case "reference.file":
+      case "slot.copy": case "preset.load": case "analysis.start": case "reference.choose": case "reference.file":
         pending.current = cmd;
         setReplacement("");
         break;

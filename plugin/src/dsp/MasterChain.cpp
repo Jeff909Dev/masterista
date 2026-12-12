@@ -478,6 +478,8 @@ struct MasterChain::Impl
                 punchGain = punchTarget + (punchGain - punchTarget) * punchSmooth;
                 x0 *= punchGain;
                 x1 *= punchGain;
+                if (meters.punchMeter != nullptr)
+                    meters.punchMeter->push ((float) level, (float) (level * punchGain));
                 punchMaxRatio = std::max (punchMaxRatio, std::max (punchGain, 1 / punchGain));
 
                 // GLUE: a stereo-linked RMS compressor whose threshold follows the section's level.
@@ -580,6 +582,7 @@ struct MasterChain::Impl
                     limitMax = std::max (limitMax, (float) (-toDb (std::max (g, 1e-6)) * lm));
             }
         }
+        meters.presenceDb = (float) presence.reduction;
         meters.glueGrDb = std::max (meters.glueGrDb, glueMax);
         meters.limitGrDb = std::max ({ meters.limitGrDb, limitMax, (float) -toDb (std::max (leastGain, 1e-6)) });
         meters.punchDb = std::max (meters.punchDb, (float) toDb (punchMaxRatio));

@@ -19,6 +19,8 @@ type PopoverProps = {
   align?: "start" | "end";
   /** Match the trigger's width (selects). */
   matchWidth?: boolean;
+  /** Keep a scrollable panel under its trigger, even when its contents are taller. */
+  fitBelow?: boolean;
   children: ReactNode;
   className?: string;
   id?: string;
@@ -27,9 +29,9 @@ type PopoverProps = {
 const MARGIN = 8;
 const GAP = 4;
 
-export function Popover({ anchorRef, initialFocusRef, onClose, role, ariaLabel, align = "start", matchWidth = false, children, className = "", id }: PopoverProps) {
+export function Popover({ anchorRef, initialFocusRef, onClose, role, ariaLabel, align = "start", matchWidth = false, fitBelow = false, children, className = "", id }: PopoverProps) {
   const panelRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number; minWidth?: number } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; minWidth?: number; maxHeight?: number } | null>(null);
   const onCloseRef = useRef(onClose);
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -40,7 +42,8 @@ export function Popover({ anchorRef, initialFocusRef, onClose, role, ariaLabel, 
   }, [anchorRef]);
 
   useLayoutEffect(() => {
-    const place = () => {
+    const place = (event?: Event) => {
+      if (event?.target instanceof Node && panelRef.current?.contains(event.target)) return;
       const anchor = anchorRef.current;
       const panel = panelRef.current;
       if (!anchor || !panel) return;
@@ -50,19 +53,26 @@ export function Popover({ anchorRef, initialFocusRef, onClose, role, ariaLabel, 
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const below = vh - a.bottom - GAP - MARGIN;
-      const top = h <= below || a.top < below ? a.bottom + GAP : a.top - GAP - h;
+      const flip = !fitBelow && h > below && a.top >= below;
+      const top = Math.max(MARGIN, Math.round(flip ? a.top - GAP - h : a.bottom + GAP));
       const rawLeft = align === "end" ? a.right - w : a.left;
       const left = Math.min(Math.max(MARGIN, rawLeft), vw - MARGIN - w);
-      setPos({ left: Math.round(left), top: Math.round(Math.max(MARGIN, top)), minWidth: matchWidth ? Math.round(a.width) : undefined });
+      setPos({
+        left: Math.round(left), top, minWidth: matchWidth ? Math.round(a.width) : undefined,
+        maxHeight: fitBelow ? Math.max(0, vh - MARGIN - top) : undefined,
+      });
     };
     place();
+    const observer = fitBelow ? new ResizeObserver(() => place()) : null;
+    if (anchorRef.current) observer?.observe(anchorRef.current);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
+      observer?.disconnect();
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [anchorRef, align, matchWidth]);
+  }, [anchorRef, align, matchWidth, fitBelow]);
 
   const placed = pos !== null;
   useLayoutEffect(() => {
@@ -124,6 +134,7 @@ export function Popover({ anchorRef, initialFocusRef, onClose, role, ariaLabel, 
         left: pos?.left ?? -9999,
         top: pos?.top ?? -9999,
         width: matchWidth ? pos?.minWidth : undefined,
+        maxHeight: pos?.maxHeight,
         boxShadow: "inset 0 1px 0 rgba(255,255,255,.06), 0 1px 0 #000",
         visibility: pos ? "visible" : "hidden",
       }}

@@ -35,6 +35,38 @@ namespace
                          { "truePeak", finite (r.truePeak, -96) }, { "maxShortTerm", finite (r.maxShortTerm) } });
     }
 
+    juce::var slotVar (const SlotInfo& slot)
+    {
+        return object ({ { "hasSettings", slot.hasSettings }, { "differs", slot.differs },
+                         { "presetId", slot.hasSettings ? juce::var (juce::String (slot.presetId)) : juce::var() } });
+    }
+
+    juce::var fitVar (const std::optional<LastFit>& fit)
+    {
+        if (! fit)
+            return {};
+        auto* changes = new juce::DynamicObject();
+        for (const auto* module : kModuleIds)
+        {
+            juce::Array<juce::var> rows;
+            for (const auto& c : fit->changes)
+                if (c.id.starts_with (std::string (module) + "."))
+                {
+                    auto row = object ({ { "id", juce::String (c.id) }, { "before", c.before }, { "after", c.after } });
+                    if (c.hz > 0)
+                        row.getDynamicObject()->setProperty ("hz", c.hz);
+                    rows.add (row);
+                }
+            changes->setProperty (module, rows);
+        }
+        auto* context = new juce::DynamicObject();
+        for (const auto& [id, value] : fit->context)
+            context->setProperty (juce::Identifier (id), value);
+        return object ({ { "action", juce::String (fit->action) }, { "changes", juce::var (changes) },
+                         { "context", juce::var (context) },
+                         { "gainDb", fit->gainDb ? juce::var (*fit->gainDb) : juce::var() } });
+    }
+
     std::optional<Module> moduleOf (const juce::var& v)
     {
         for (size_t i = 0; i < kModuleIds.size(); ++i)
@@ -167,12 +199,15 @@ juce::var toVar (const View& view)
         { "presets", presets },
         { "preset", object ({ { "id", juce::String (view.presetId) }, { "modified", view.presetModified } }) },
         { "smart", smart },
+        { "lastFit", fitVar (view.lastFit) },
+        { "presenceArmed", view.presenceArmed },
         { "analysis", object ({ { "phase", phases[(size_t) std::clamp (view.phase, 0, 3)] }, { "progress", view.progress }, { "matching", view.matching },
                                 { "waiting", view.waiting.empty() ? juce::var() : juce::var (juce::String (view.waiting)) },
                                 { "result", result } }) },
         { "target", object ({ { "tone", list (view.targetTone, -60) }, { "tolerance", tolerance }, { "side", side } }) },
         { "locks", juce::var (locks) },
         { "slot", view.slotB ? "b" : "a" },
+        { "slots", object ({ { "a", slotVar (view.slots[0]) }, { "b", slotVar (view.slots[1]) } }) },
         { "compare", view.compare },
         { "compareGainDb", std::round (view.compareGainDb * 10) / 10 },
         { "glueRef", view.glueRef },
@@ -180,15 +215,24 @@ juce::var toVar (const View& view)
         { "sampleRate", view.sampleRate },
         { "standalone", view.standalone },
         { "playing", view.playing },
-        { "history", object ({ { "canUndo", view.canUndo }, { "canRedo", view.canRedo } }) },
+        { "history", object ({ { "canUndo", view.canUndo }, { "canRedo", view.canRedo },
+                               { "undoLabel", view.canUndo ? juce::var (juce::String (view.undoLabel)) : juce::var() },
+                               { "redoLabel", view.canRedo ? juce::var (juce::String (view.redoLabel)) : juce::var() } }) },
         { "reference", view.referenceName.empty() ? juce::var() : juce::var (juce::String (view.referenceName)) },
+        { "noticeCode", view.noticeCode.empty() ? juce::var() : juce::var (juce::String (view.noticeCode)) },
         { "notice", view.notice.empty() ? juce::var() : juce::var (juce::String (view.notice)) },
     });
 }
 
 juce::var toVar (const MetersView& m)
 {
+    juce::var hit;
+    if (m.punchHit)
+        hit = object ({ { "sequence", (juce::int64) m.punchHit->sequence }, { "ms", (int) PunchHit::bins },
+                        { "inputDb", list (m.punchHit->inputDb) }, { "outputDb", list (m.punchHit->outputDb) } });
     return object ({
+        { "punchHit", hit },
+        { "presenceDb", std::round (m.presenceDb * 100) / 100 },
         { "input", loudness (m.input) },
         { "output", loudness (m.output) },
         { "gr", object ({ { "glue", std::round (m.glueGr * 100) / 100 }, { "limit", std::round (m.limitGr * 100) / 100 }, { "punch", std::round (m.punch * 100) / 100 } }) },

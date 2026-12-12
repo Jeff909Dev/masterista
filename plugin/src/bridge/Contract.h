@@ -32,6 +32,8 @@ struct LoudnessReading
 struct MetersView
 {
     LoudnessReading input, output;
+    std::optional<PunchHit> punchHit;
+    double presenceDb = 0;
     double glueGr = 0, limitGr = 0, punch = 0, correlation = 1;
     std::array<double, 4> side {};
     std::array<double, 2> inputPeaks {}, outputPeaks {};

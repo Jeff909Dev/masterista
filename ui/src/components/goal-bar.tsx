@@ -23,36 +23,34 @@ export function presetLabel(p: PresetInfo | undefined): string {
 export function GoalBar({ state }: { state: EngineState }) {
   const { send, commandError } = useEngine();
   const [open, setOpen] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<"goal" | "picker" | null>(null);
   const anchor = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const current = state.presets.find((p) => p.id === state.preset.id);
   const list = stepList(state);
   const index = list.indexOf(state.preset.id);
   const load = async (id: string) => {
-    setError("");
+    setError(null);
     const reply = await send({ type: "preset.load", id });
-    if (!reply.ok) setError("Couldn’t apply this goal. Select it again to retry.");
+    if (!reply.ok) setError("goal");
   };
   const closeAfterPick = () => {
     setOpen(false);
     anchor.current?.focus({ preventScroll: true });
   };
   const chooseReference = async () => {
-    setError("");
+    setError(null);
     const reply = await send({ type: "reference.choose" });
-    if (!reply.ok) setError("Couldn’t open the reference picker. Choose Load Reference again.");
+    if (!reply.ok) setError("picker");
   };
   const step = (delta: number) => {
     const next = list[(index + delta + list.length) % list.length];
     if (next && next !== state.preset.id) void load(next);
   };
   const isSmart = state.smart.includes(state.preset.id);
-  const rawNotice = commandError || error || state.notice;
-  const notice = rawNotice?.includes("file could not be read as a song")
-    ? "Unreadable reference. Try WAV, AIFF, FLAC or MP3, at least 6 s."
-    : rawNotice;
-  const retryReference = notice && /reference|audio file/i.test(notice);
+  const notice = commandError || (error === "picker" ? "Couldn’t open the reference picker. Try again."
+    : error === "goal" ? "Couldn’t apply this goal. Select it again to retry." : state.notice);
+  const retryReference = !commandError && (error === "picker" || (!error && state.noticeCode?.startsWith("reference.")));
   const stepTitle = (delta: number) => {
     const id = list[(index + delta + list.length) % list.length];
     return `${isSmart ? "SMART matches" : "All goals"} · ${presetLabel(state.presets.find(p => p.id === id))}. Applies to unlocked stages.`;
@@ -101,7 +99,7 @@ export function GoalBar({ state }: { state: EngineState }) {
           )}
           <IconChevronDown size={14} className="ml-auto shrink-0 text-[var(--muted)]" />
         </button>
-        <span id="goal-notice" role="status" title={rawNotice || undefined} className="absolute inset-x-0 top-[28px] z-10 truncate rounded-[2px] bg-[var(--display)] px-3 text-[11px] leading-[14px] text-[var(--mst-bad)]">{notice}</span>
+        <span id="goal-notice" role="status" title={notice || undefined} className="absolute inset-x-0 top-[28px] z-10 truncate rounded-[2px] bg-[var(--display)] px-3 text-[11px] leading-[14px] text-[var(--mst-bad)]">{notice}</span>
       </div>
       {retryReference && <Button ariaLabel="Retry loading a reference" onClick={() => void chooseReference()} className="font-mono">RETRY</Button>}
       <Button variant="icon" size="md" ariaLabel="Next goal" title={stepTitle(1)} onClick={() => step(1)}>

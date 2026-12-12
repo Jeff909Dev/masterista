@@ -5,13 +5,19 @@ import {
   DISPLAY_FREQS,
   LOUDNESS_TARGETS,
   PARAMS,
+  PARAM_BY_ID,
   THIRDS,
   type AnalysisResult,
   type Command,
   type CommandResult,
   type EngineState,
+  type LastFit,
   type Meters,
   type ModuleId,
+  type NoticeCode,
+  type PunchHit,
+  type Slot,
+  type SlotInfo,
   type SpectrumFrame,
 } from "@shared/contract";
 import { bandsOf, curveAt, eqResponseDb, referenceLevel } from "../../domain/eq";
@@ -27,17 +33,20 @@ export type MockOptions = {
   compare: boolean;
   rejectCompare?: boolean;
   hotMix?: boolean;
-  unreadableReference?: boolean;
+  referenceError?: NoticeCode;
   silent?: boolean;
   standalone?: boolean;
   matching?: boolean;
   missed?: boolean;
+  noHit?: boolean;
+  bright?: boolean;
   /** Freeze time at this many seconds: the screenshots are the same every run. */
   frozen: number | null;
 };
 
 export function mockOptionsFromSearch(search: string): MockOptions {
   const q = new URLSearchParams(search);
+  const referenceError = Object.keys(messages).find(code => code === `reference.${q.get("reference")}`) as NoticeCode | undefined;
   return {
     analysed: q.get("analysis") === "ready",
     playing: q.get("playing") !== "0",
@@ -45,17 +54,44 @@ export function mockOptionsFromSearch(search: string): MockOptions {
     compare: q.get("compare") === "1",
     rejectCompare: q.get("compare") === "reject",
     hotMix: q.get("mix") === "hot",
-    unreadableReference: q.get("reference") === "unreadable",
+    referenceError,
     silent: q.get("signal") === "silent",
     standalone: q.get("standalone") === "1",
     matching: q.get("match") === "pending",
     missed: q.get("match") === "missed",
+    noHit: q.get("hit") === "none",
+    bright: q.get("presence") === "armed",
     frozen: q.has("t") ? Number(q.get("t")) : null,
   };
 }
 
+const messages: Record<NoticeCode, string> = {
+  "reference.unreadable": "Unreadable reference. Try WAV, AIFF, FLAC or MP3, at least 6 s.",
+  "reference.tooShort": "Reference too short. Choose at least 6 s of music.",
+  "reference.unsupported": "Unsupported format. Choose WAV, AIFF, FLAC or MP3.",
+};
+
 const ANALYSIS_SECONDS = 12;
 const SPEED = 4;
+
+// A kick pitches down into a 50 Hz body. Keep the same half-cycle valleys as
+// the processor's 1 ms bins so the mock exercises the display's peak follower.
+const kickPeaks = Array.from({ length: 150 }, (_, i) => {
+  let peak = 0;
+  for (let sample = 0; sample < 48; sample++) {
+    const ms = i + sample / 48;
+    const phase = 2 * Math.PI * (0.05 * ms + 0.9 * (1 - Math.exp(-ms / 9)));
+    const shape = (1 - Math.exp(-ms / 1.6)) * (0.35 * Math.exp(-ms / 10) + 0.65 * Math.exp(-ms / 66));
+    peak = Math.max(peak, Math.abs(shape * Math.sin(phase)));
+  }
+  return -5 + 20 * Math.log10(peak);
+});
+
+function kickHit(amount: number, sequence: number): PunchHit {
+  const inputDb = kickPeaks.slice();
+  const outputDb = inputDb.map((db, i) => db + amount * 9 * (1 - Math.exp(-(i + 1))) * Math.exp(-Math.max(0, i - 7) / 14));
+  return { inputDb, outputDb, ms: 150, sequence };
+}
 
 /** The demo mix's balance: heavy around 250 Hz, dull on top, a little light in the sub. */
 const MIX_TONE: number[] = (() => {
@@ -74,10 +110,16 @@ function defaults(): Record<string, number> {
   return Object.fromEntries(PARAMS.map((p) => [p.id, p.default]));
 }
 
+function editLabel(id: string) {
+  const [, band, field] = /^eq\.(\d)\.(.+)$/.exec(id) ?? [];
+  if (band) return `EQ band ${band} ${field === "freq" ? "frequency" : field === "q" ? "Q" : field}`;
+  return PARAM_BY_ID.get(id)?.name ?? id;
+}
+
 export function createMockEngine(options: MockOptions): Engine {
   const mixReadings = options.hotMix ? { ...MIX, maxShortTerm: -6, integrated: -7.4, truePeak: -0.5, psr: 5.5 } : MIX;
-  let unreadableReference = options.unreadableReference;
-  let notice: string | null = null;
+  let referenceError = options.referenceError;
+  let noticeCode: NoticeCode | null = null;
   const gesture = new Set<string>();
   const listeners: { [E in EngineEventName]: Set<(p: EngineEventMap[E]) => void> } = { state: new Set(), meters: new Set(), spectrum: new Set() };
   const params = defaults();
@@ -87,23 +129,43 @@ export function createMockEngine(options: MockOptions): Engine {
   let heard = 0;
   let solvingTicks = 0;
   let result: AnalysisResult | null = null;
+  let lastFit: LastFit | null = null;
   let smart: string[] = [];
   const locks: Record<ModuleId, boolean> = { eq: false, punch: false, glue: false, stereo: false, limit: false };
   let slot: "a" | "b" = "a";
-  const slots: Record<"a" | "b", Record<string, number> | null> = { a: null, b: null };
+
   let compare = options.compare;
   let transport = options.playing;
   let playing = transport && !options.silent;
   let glueRef = -12;
+  let presenceArmed = false;
   let t = options.frozen ?? 0;
   let maxOut = -70;
   let maxIn = -70;
+  let punchHit: PunchHit | null = null;
+  let lastBeat = -1;
   // Match PluginState's parameter snapshots. The capture and reference file live outside history.
-  const snapshot = () => ({ params: { ...params }, presetId, modified, glueRef });
-  const past: ReturnType<typeof snapshot>[] = [];
-  const future: ReturnType<typeof snapshot>[] = [];
-  const remember = () => {
-    past.push(snapshot());
+  const snapshot = () => ({ params: { ...params }, presetId, modified, glueRef, presenceArmed, lastFit, master: result?.master, louderDb: result?.louderDb });
+  type Snapshot = ReturnType<typeof snapshot>;
+  const slots: Record<"a" | "b", Snapshot | null> = { a: null, b: null };
+  function restore(saved: Snapshot) {
+    Object.assign(params, saved.params);
+    ({ presetId, modified, glueRef, presenceArmed, lastFit } = saved);
+    if (result && saved.master) result = { ...result, master: saved.master, louderDb: saved.louderDb ?? 0 };
+  }
+  function slotInfo(id: Slot): SlotInfo {
+    if (slot === id) return { hasSettings: true, differs: false, presetId };
+    const other = slots[id];
+    if (!other) return { hasSettings: false, differs: false, presetId: null };
+    const differs = other.presetId !== presetId || other.glueRef !== glueRef || other.presenceArmed !== presenceArmed ||
+      PARAMS.some(p => params[p.id] !== other.params[p.id]);
+    return { hasSettings: true, differs, presetId: other.presetId };
+  }
+  type Step = { label: string; target: Slot; saved: Snapshot | null; copy: boolean };
+  const past: Step[] = [];
+  const future: Step[] = [];
+  const remember = (label: string, target: Slot = slot) => {
+    past.push({ label, target, saved: target === slot ? snapshot() : slots[target], copy: target !== slot });
     if (past.length > 64) past.shift();
     future.length = 0;
   };
@@ -125,6 +187,8 @@ export function createMockEngine(options: MockOptions): Engine {
       presets: all().map(({ id, family, familyName, name }) => ({ id, family, familyName, name })),
       preset: { id: presetId, modified },
       smart,
+      lastFit,
+      presenceArmed,
       analysis: {
         phase,
         progress: phase === "listening" ? heard / ANALYSIS_SECONDS : phase === "solving" ? 0.5 : 0,
@@ -137,6 +201,7 @@ export function createMockEngine(options: MockOptions): Engine {
       target: { tone: p.tone, tolerance: THIRDS.map((_, i) => tolerance(i)), side: p.side },
       locks: { ...locks },
       slot,
+      slots: { a: slotInfo("a"), b: slotInfo("b") },
       compare,
       compareGainDb: result ? result.louderDb : 0,
       glueRef,
@@ -144,15 +209,20 @@ export function createMockEngine(options: MockOptions): Engine {
       sampleRate: 48000,
       standalone: !!options.standalone,
       playing: transport,
-      history: { canUndo: past.length > 0, canRedo: future.length > 0 },
+      history: {
+        canUndo: past.length > 0, canRedo: future.length > 0,
+        undoLabel: past.at(-1)?.label ?? null, redoLabel: future.at(-1)?.label ?? null,
+      },
       reference: reference?.name ?? null,
-      notice,
+      notice: noticeCode ? messages[noticeCode] : null,
+      noticeCode,
     };
   }
   const pushState = () => emit("state", state());
 
   /** The assistant, simplified: the goal minus the mix at the EQ's own frequencies. */
-  function tailor(p: MockPreset) {
+  function tailor(p: MockPreset, action?: LastFit["action"]) {
+    const before = { ...params };
     if (!locks.eq) {
       const diff = (f: number) => {
         const d = curveAt(THIRDS, p.tone, f) - curveAt(THIRDS, MIX_TONE, f);
@@ -172,10 +242,11 @@ export function createMockEngine(options: MockOptions): Engine {
       set(5, 2500, result ? diff(2500) : 0, 1.4);
       set(6, 5200, result ? diff(5200) : 0, 1);
       set(7, 10000, result ? diff(12000) : 0, 0.7);
+      presenceArmed = !!result && !!options.bright;
       params["eq.mix"] = 1;
       params["eq.on"] = 1;
     }
-    if (!locks.punch) params["punch.amount"] = Math.round(Math.min(1, p.punch + 0.05) * 100) / 100;
+    if (!locks.punch) params["punch.amount"] = Math.round(Math.min(1, p.punch + (result ? 0.05 : 0)) * 100) / 100;
     if (!locks.glue) {
       params["glue.mode"] = p.glueMode;
       params["glue.amount"] = Math.round(Math.min(1, 0.18 + p.glueGr * 0.12) * 100) / 100;
@@ -192,6 +263,19 @@ export function createMockEngine(options: MockOptions): Engine {
       params["limit.target"] = nearestLoudness(p.loudness);
     }
     if (result) solve();
+    if (action) {
+      const changes: LastFit["changes"] = { eq: [], punch: [], glue: [], stereo: [], limit: [] };
+      for (const [id, after] of Object.entries(params)) {
+        const previous = before[id];
+        if (previous === undefined || previous === after || id === "bypass") continue;
+        const [module, band, field] = id.split(".");
+        const hz = module === "eq" && field ? params[`eq.${band}.freq`] : undefined;
+        changes[module as ModuleId].push({ id, before: previous, after, hz });
+      }
+      const context = Object.fromEntries(Object.entries(before).filter(([id]) =>
+        (id.startsWith("eq.") && id.endsWith(".gain")) || id === "glue.mode" || id === "glue.amount"));
+      lastFit = { action, changes, context, gainDb: result ? params["limit.gain"] ?? null : null };
+    }
   }
 
   function solve() {
@@ -210,7 +294,7 @@ export function createMockEngine(options: MockOptions): Engine {
       seconds: ANALYSIS_SECONDS,
     };
     smart = ["house/warm-deep", "tech-house/subby-heavy", "house/balanced", "techno/warm-deep", "edm/subby-heavy", "hip-hop/warm-deep", "tech-house/balanced", "streaming/warm-deep", "pop/smooth-polished", "techno/balanced"];
-    tailor(preset());
+    tailor(preset(), "analysis");
     modified = false;
   }
 
@@ -231,7 +315,7 @@ export function createMockEngine(options: MockOptions): Engine {
       }
       pushState();
     } else if (phase === "solving" && --solvingTicks <= 0) {
-      remember();
+      remember("Analysis");
       analyse();
       phase = "ready";
       pushState();
@@ -241,6 +325,12 @@ export function createMockEngine(options: MockOptions): Engine {
   };
 
   function meters(): Meters {
+    const beat = Math.floor((t - 0.15) * 2);
+    if (!options.noHit && playing && beat >= 0 && beat !== lastBeat) {
+      lastBeat = beat;
+      const amount = params["punch.on"] ? params["punch.amount"] ?? 0 : 0;
+      punchHit = kickHit(amount, (punchHit?.sequence ?? 0) + 1);
+    }
     const gainDb = params["limit.gain"] ?? 0;
     const limitOn = (params["limit.on"] ?? 1) >= 0.5;
     const inST = playing ? mixReadings.maxShortTerm - 1.4 + 1.1 * Math.sin(t * 0.7) : -70;
@@ -260,6 +350,9 @@ export function createMockEngine(options: MockOptions): Engine {
     return {
       input: { momentary: inM, shortTerm: inST, integrated: playing ? mixReadings.integrated : -70, truePeak: playing ? mixReadings.truePeak : -96, maxShortTerm: maxIn },
       output: { momentary: outM, shortTerm: outST, integrated: playing ? outST - 1.3 : -70, truePeak: playing ? (limitOn ? ceiling - 0.15 : -1) : -96, maxShortTerm: maxOut },
+      punchHit,
+      presenceDb: playing && presenceArmed && limitOn && params["eq.on"]
+        ? Math.min(1, params["eq.mix"] ?? 1) * (0.85 + 0.6 * Math.sin(t * 3.1)) : 0,
       gr: { glue: glueGr, limit: limitGr, punch: playing ? Math.abs(params["punch.amount"] ?? 0) * 4 * Math.abs(Math.sin(t * 8.2)) : 0 },
       correlation: playing ? 0.82 + 0.06 * noise(3) : 1,
       side: side.map((s) => (playing ? s + 0.8 * noise(4) : -60)),
@@ -297,15 +390,16 @@ export function createMockEngine(options: MockOptions): Engine {
         break;
       case "param.set":
         if (!(cmd.id in params)) return { ok: false, error: `Unknown parameter ${cmd.id}` };
-        if (!gesture.has(cmd.id)) remember();
+        if (!gesture.has(cmd.id)) remember(editLabel(cmd.id));
         params[cmd.id] = cmd.value;
+        if (options.frozen !== null && cmd.id.startsWith("punch.")) lastBeat = -1;
         modified = true;
         if (cmd.id === "limit.target") solve();
         break;
       case "param.gesture":
         if (cmd.begin && !gesture.has(cmd.id)) {
           gesture.add(cmd.id);
-          remember();
+          remember(editLabel(cmd.id));
         }
         if (!cmd.begin) {
           gesture.delete(cmd.id);
@@ -322,9 +416,10 @@ export function createMockEngine(options: MockOptions): Engine {
       case "preset.load": {
         const p = all().find((x) => x.id === cmd.id);
         if (!p) return { ok: false, error: `Unknown preset ${cmd.id}` };
-        remember();
+        const name = p.id === "reference" ? p.name : `${p.familyName} – ${p.name}`;
+        remember(`${p.id === presetId ? "Reapply" : "Goal"}: ${name}`);
+        tailor(p, p.id === presetId ? "reapply" : "goal");
         presetId = p.id;
-        tailor(p);
         modified = false;
         break;
       }
@@ -333,15 +428,20 @@ export function createMockEngine(options: MockOptions): Engine {
         break;
       case "slot.select":
         if (cmd.slot !== slot) {
-          slots[slot] = { ...params };
+          slots[slot] = snapshot();
           const there = slots[cmd.slot];
-          if (there) Object.assign(params, there);
+          if (there) restore(there);
           slot = cmd.slot;
         }
         break;
-      case "slot.copy":
-        slots[slot === "a" ? "b" : "a"] = { ...params };
+      case "slot.copy": {
+        const target = slot === "a" ? "b" : "a";
+        if (!slots[target] || slotInfo(target).differs) {
+          remember("A/B copy", target);
+          slots[target] = snapshot();
+        }
         break;
+      }
       case "compare.set":
         if (options.rejectCompare) return { ok: false, error: "Comparison unavailable" };
         compare = cmd.on;
@@ -355,18 +455,15 @@ export function createMockEngine(options: MockOptions): Engine {
         break;
       case "reference.choose":
       case "reference.file": {
-        if (unreadableReference) {
-          unreadableReference = false;
-          notice = "That file could not be read as a song (WAV, AIFF, FLAC or MP3, 6 s or longer)";
-          break;
-        }
-        notice = null;
+        noticeCode = referenceError ?? null;
+        referenceError = undefined;
+        if (noticeCode) break;
         // The browser has no file chooser to offer the engine: a reference that sounds like a bright club master.
         const base = MOCK_PRESETS.find((p) => p.id === "edm/bright-punchy") ?? (MOCK_PRESETS[0] as MockPreset);
         reference = { ...base, id: "reference", family: "reference", familyName: "Reference", name: "Favourite Club Master" };
-        remember();
+        remember("Reference loaded");
         presetId = reference.id;
-        tailor(reference);
+        tailor(reference, "reference");
         modified = false;
         break;
       }
@@ -376,11 +473,18 @@ export function createMockEngine(options: MockOptions): Engine {
         const to = cmd.type === "history.undo" ? future : past;
         const back = from.pop();
         if (back) {
-          to.push(snapshot());
-          Object.assign(params, back.params);
-          presetId = back.presetId;
-          modified = back.modified;
-          glueRef = back.glueRef;
+          const { target, saved, copy } = back;
+          to.push({ label: back.label, target, saved: target === slot ? snapshot() : slots[target], copy });
+          if (target !== slot && copy) slots[target] = saved;
+          else if (!saved) {
+            slots[target] = null;
+            slot = slot === "a" ? "b" : "a";
+            restore(slots[slot]!);
+          } else {
+            if (target !== slot) slots[slot] = snapshot();
+            slot = target;
+            restore(saved);
+          }
         }
         break;
       }

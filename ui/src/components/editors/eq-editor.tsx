@@ -1,6 +1,6 @@
-import { BAND_DEFAULT_FREQ, BAND_TYPES, type BandType, type EngineState } from "@shared/contract";
+import { BAND_DEFAULT_FREQ, BAND_TYPES, type EngineState } from "@shared/contract";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
-import { bandsOf, eqResponseDb, freqOfX, nudgeLogFrequency, xOfFreq } from "../../domain/eq";
+import { TYPE_LABEL, bandsOf, eqResponseDb, freqOfX, nudgeLogFrequency, xOfFreq } from "../../domain/eq";
 import { freq as freqText, freqWithUnit, percent, signed } from "../../domain/format";
 import { useParam } from "../../state/use-param";
 import { dbOfY, Spectrum, yOfDb } from "./spectrum";
@@ -8,8 +8,6 @@ import { Knob } from "../controls/knob";
 import { Segmented } from "../controls/segmented";
 import { Toggle } from "../controls/toggle";
 import { useDragCapture } from "../controls/use-drag-capture";
-
-const TYPE_LABEL: Record<BandType, string> = { lowCut: "LOW CUT", lowShelf: "LOW SHELF", bell: "BELL", highShelf: "HIGH SHELF" };
 
 /** EQ: seven bands over the live spectrum, the mix as it came in and the goal's tonal range. */
 export function EqEditor({ state }: { state: EngineState }) {
@@ -268,7 +266,7 @@ function BandControls({ band }: { band: number }) {
           size={40}
           label="AMOUNT"
           ariaLabel="EQ amount"
-          hint="Scales bell and shelf gains. At 100% you hear the displayed gain. The low cut stays unchanged."
+          hint="Scales bells and shelves. The dynamic cut reaches full strength at 100%. The low cut stays unchanged."
           value={amount.value}
           min={0}
           max={1.5}

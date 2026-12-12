@@ -73,6 +73,8 @@ void MasteristaProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     setLatencySamples (latency);
     pluginState.sampleRate = sampleRate;
     pluginState.latencySamples = latency;
+    punchMeter.prepare (sampleRate);
+    presenceDb.store (0, std::memory_order_relaxed);
     inputMeter.prepare (sampleRate);
     outputMeter.prepare (sampleRate);
     pluginState.capture.prepare (sampleRate);
@@ -147,6 +149,7 @@ void MasteristaProcessor::processChunk (float* l, float* r, int n)
     // The master.
     const auto settings = st.current();
     mst::ChainMeters m;
+    m.punchMeter = &punchMeter;
     chain.process (l, r, n, settings, m);
 
     // The level-matched bypass: the mix at the master's loudness, through the same ceiling so it
@@ -230,6 +233,7 @@ void MasteristaProcessor::processChunk (float* l, float* r, int n)
     raise (glueGr, m.glueGrDb);
     raise (limitGr, m.limitGrDb);
     raise (punchDb, m.punchDb);
+    presenceDb.store (m.presenceDb, std::memory_order_relaxed);
     corrLR.store (corrLR.load (std::memory_order_relaxed) + lr, std::memory_order_relaxed);
     corrLL.store (corrLL.load (std::memory_order_relaxed) + ll, std::memory_order_relaxed);
     corrRR.store (corrRR.load (std::memory_order_relaxed) + rr, std::memory_order_relaxed);
@@ -258,6 +262,8 @@ mst::bridge::MetersView MasteristaProcessor::takeMeters()
     v.glueGr = glueGr.exchange (0);
     v.limitGr = limitGr.exchange (0);
     v.punch = punchDb.exchange (0);
+    v.punchHit = punchMeter.latest();
+    v.presenceDb = presenceDb.load (std::memory_order_relaxed);
     const double lr = corrLR.exchange (0), ll = corrLL.exchange (0), rr = corrRR.exchange (0);
     const double now = ll > 1e-9 && rr > 1e-9 ? lr / std::sqrt (ll * rr) : 1.0;
     corrHistory += (now - corrHistory) * 0.3;

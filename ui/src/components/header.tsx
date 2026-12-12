@@ -8,7 +8,7 @@ import { Led } from "./controls/led";
 import { Segmented } from "./controls/segmented";
 import { IconCopy, IconPlay, IconRedo, IconStop, IconUndo } from "./icons";
 import { Mark } from "./mark";
-import { ConfirmChange } from "./overlay/confirm-change";
+import { presetLabel } from "./goal-bar";
 
 export type BuildId = { version: string; build: number; commit: string };
 
@@ -16,16 +16,24 @@ export type BuildId = { version: string; build: number; commit: string };
 export function Header({ state, build }: { state: EngineState; build: BuildId }) {
   const { send } = useEngine();
   const comparing = state.compare;
+  const undo = state.history.undoLabel ? `Undo ${state.history.undoLabel}` : "Undo";
+  const redo = state.history.redoLabel ? `Redo ${state.history.redoLabel}` : "Redo";
   const matched = !!state.analysis.result && !state.analysis.matching;
   const from = state.slot.toUpperCase();
   const to = state.slot === "a" ? "B" : "A";
   const [receipt, setReceipt] = useState<{ slot: string; ok: boolean } | null>(null);
-  const [confirmSlot, setConfirmSlot] = useState<string | null>(null);
-  const copyButton = useRef<HTMLButtonElement>(null);
+  const target = state.slots[state.slot === "a" ? "b" : "a"];
+  const showReceipt = receipt?.slot === from && (!receipt.ok || (target.hasSettings && !target.differs));
+  const slotTitle = (slot: "a" | "b") => {
+    const info = state.slots[slot];
+    const label = slot.toUpperCase();
+    if (!info.hasSettings) return `Slot ${label} is empty. Select it to start with the current settings.`;
+    const goal = presetLabel(state.presets.find(p => p.id === info.presetId));
+    return `Slot ${label} · ${goal} · ${slot === state.slot ? "Active" : info.differs ? "Different settings" : "Same settings"}`;
+  };
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   const copy = async () => {
-    setConfirmSlot(null);
     const result = await send({ type: "slot.copy" });
     setReceipt({ slot: from, ok: result.ok });
     if (timer.current) clearTimeout(timer.current);
@@ -55,10 +63,10 @@ export function Header({ state, build }: { state: EngineState; build: BuildId })
           </Button>
         )}
         <div className="flex items-center gap-1">
-          <Button variant="icon" size="md" ariaLabel="Undo" title="Undo the last change" disabled={!state.history.canUndo} onClick={() => void send({ type: "history.undo" })}>
+          <Button variant="icon" size="md" ariaLabel={undo} title={undo} disabled={!state.history.canUndo} onClick={() => void send({ type: "history.undo" })}>
             <IconUndo size={14} />
           </Button>
-          <Button variant="icon" size="md" ariaLabel="Redo" title="Redo what UNDO took back" disabled={!state.history.canRedo} onClick={() => void send({ type: "history.redo" })}>
+          <Button variant="icon" size="md" ariaLabel={redo} title={redo} disabled={!state.history.canRedo} onClick={() => void send({ type: "history.redo" })}>
             <IconRedo size={14} />
           </Button>
         </div>
@@ -70,22 +78,18 @@ export function Header({ state, build }: { state: EngineState; build: BuildId })
             value={state.slot}
             onChange={(slot) => void send({ type: "slot.select", slot })}
             options={[
-              { value: "a", label: "A", title: "Settings A" },
-              { value: "b", label: "B", title: "Settings B" },
+              { value: "a", label: "A", title: slotTitle("a") },
+              { value: "b", label: "B", title: slotTitle("b") },
             ]}
           />
         </div>
-        <Button ref={copyButton} variant="ghost" size="md" ariaLabel={`Copy ${from} into ${to}`} title={`Replace settings ${to} with a copy of ${from}`}
-          aria-haspopup="dialog" aria-expanded={confirmSlot === from}
-          onClick={() => { setReceipt(null); setConfirmSlot(confirmSlot === from ? null : from); }}
+        <Button variant="ghost" size="md" ariaLabel={`Copy ${from} into ${to}`}
+          title={!target.hasSettings ? `Copy ${from} into empty slot ${to}` : target.differs ? `Replace ${to} with ${from}. UNDO restores ${to}.` : "Both slots have the same settings"}
+          onClick={() => void copy()}
           className="w-[74px] px-1.5! font-mono">
           <IconCopy size={13} className="shrink-0" />
-          <span role="status" className="text-[11px]">{receipt?.slot === from ? (receipt.ok ? "COPIED" : "RETRY") : `${from}→${to}`}</span>
+          <span role="status" className="text-[11px]">{showReceipt ? (receipt.ok ? "COPIED" : "RETRY") : `${from}→${to}`}</span>
         </Button>
-        {confirmSlot === from && (
-          <ConfirmChange anchor={copyButton} message={`Replace the settings in slot ${to} with a copy of slot ${from}?`}
-            action={`REPLACE ${to}`} onCancel={() => setConfirmSlot(null)} onConfirm={() => void copy()} />
-        )}
         <button
           type="button"
           aria-pressed={comparing}

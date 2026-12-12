@@ -6,6 +6,8 @@ import { freqWithUnit, level, signed } from "../../domain/format";
 import { useEngine, useFeed } from "../../state/use-engine";
 import { useParam } from "../../state/use-param";
 import { choiceIndex } from "../overlay/listbox-keys";
+import { Presence } from "../editors/presence";
+import { HitTrace } from "../editors/hit-trace";
 import { IconLock, IconUnlock } from "../icons";
 
 const ON_PARAM: Record<ModuleId, string> = { eq: "eq.on", punch: "punch.on", glue: "glue.on", stereo: "stereo.on", limit: "limit.on" };
@@ -130,10 +132,13 @@ function Readout({ module, state, enabled }: { module: ModuleId; state: EngineSt
     const value = shaped ? `${signed(peak)} dB` : lowCut ? freqWithUnit(lowCut.freq) : "";
     return (
       <>
-        <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-[22px] w-full">
-          <line x1={0} y1={h / 2} x2={w} y2={h / 2} stroke="var(--mst-grid-hi)" strokeWidth={1} />
-          <polyline points={points.join(" ")} fill="none" stroke={ink} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
-        </svg>
+        <span className="flex h-[22px] items-center gap-1">
+          <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-[22px] min-w-0 flex-1">
+            <line x1={0} y1={h / 2} x2={w} y2={h / 2} stroke="var(--mst-grid-hi)" strokeWidth={1} />
+            <polyline points={points.join(" ")} fill="none" stroke={ink} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+          </svg>
+          {state.presenceArmed && <Presence state={state} mini />}
+        </span>
         <Caption ink={ink} left={label} right={value} />
       </>
     );
@@ -210,24 +215,10 @@ function LivePunch({ amount, enabled, ink }: { amount: number; enabled: boolean;
     const next = enabled ? `${signed(amount >= 0 ? m.gr.punch : -m.gr.punch)} dB` : "—";
     if (text.current && text.current.textContent !== next) text.current.textContent = next;
   });
-  const w = 80;
-  const h = 22;
-  const before: string[] = [];
-  const after: string[] = [];
-  for (let i = 0; i <= 40; i++) {
-    const t = i / 40;
-    const env = t < 0.012 ? t / 0.012 : Math.exp(-(t - 0.012) * 7);
-    const gain = 10 ** ((amount * 0.75 * 12 * Math.max(0, Math.exp(-t * 22) - 0.05)) / 20);
-    before.push(`${(t * w).toFixed(1)},${(h - 1 - env * (h - 8) * 0.8).toFixed(1)}`);
-    after.push(`${(t * w).toFixed(1)},${(h - 1 - Math.min(1.25, env * gain) * (h - 8) * 0.8).toFixed(1)}`);
-  }
   return (
-    <span className="flex h-[22px] items-center gap-2">
-      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-[22px] min-w-0 flex-1" aria-hidden="true">
-        <polyline points={before.join(" ")} fill="none" stroke="#6b7386" strokeWidth={1.25} vectorEffect="non-scaling-stroke" />
-        <polyline points={after.join(" ")} fill="none" stroke={ink} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
-      </svg>
-      <span ref={text} className="w-[56px] shrink-0 text-right font-mono text-[11px] whitespace-nowrap tabular-nums" style={{ color: ink }}>
+    <span className="flex h-[22px] items-center gap-1">
+      <HitTrace mini ink={ink} amount={enabled ? amount : 0} />
+      <span ref={text} className="w-[48px] shrink-0 text-right font-mono text-[11px] whitespace-nowrap tabular-nums" style={{ color: ink }}>
         0.0 dB
       </span>
     </span>

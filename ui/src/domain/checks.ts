@@ -26,6 +26,11 @@ export function goalLufs(state: EngineState): number {
   return LOUDNESS_TARGETS[Math.min(LOUDNESS_TARGETS.length - 1, Math.max(0, index))] ?? -9;
 }
 
+/** Maximum peak-to-loudness ratio at the selected goal, independent of playback. */
+export function peakRoomDb(state: EngineState, ceiling = state.params["limit.ceiling"] ?? -1): number {
+  return ceiling - goalLufs(state);
+}
+
 /** The six lights under ANALYZE: what a mastering engineer checks before a master leaves the room. */
 export function runChecks(state: EngineState, meters: Meters | null, outputAvg: readonly number[] | null): Check[] {
   const out = meters?.output;

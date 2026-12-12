@@ -128,7 +128,27 @@ export type Analysis = {
   result: AnalysisResult | null;
 };
 
+export type FitChange = {
+  id: ParamId;
+  before: number;
+  after: number;
+  /** EQ band frequency at the time of the fit, even if it did not move. */
+  hz?: number;
+};
+
+export type LastFit = {
+  action: "analysis" | "goal" | "reapply" | "reference";
+  changes: Record<ModuleId, FitChange[]>;
+  /** EQ gains and GLUE mode/amount paired with other moves, frozen at fit time. */
+  context?: Record<ParamId, number>;
+  /** Solved LIMIT gain, including a solve which kept the previous gain. */
+  gainDb: number | null;
+};
+
 export type Slot = "a" | "b";
+export type SlotInfo = { hasSettings: boolean; differs: boolean; presetId: string | null };
+
+export type NoticeCode = "reference.unreadable" | "reference.tooShort" | "reference.unsupported";
 
 export type EngineState = {
   version: 1;
@@ -138,10 +158,14 @@ export type EngineState = {
   /** The ten presets that suit the analysed song best, most fitting first. Empty before ANALYZE. */
   smart: string[];
   analysis: Analysis;
+  lastFit: LastFit | null;
+  /** Assistant-armed 4.2 kHz bell. EQ, AMOUNT and LIMIT determine whether it sounds. */
+  presenceArmed: boolean;
   /** The current goal's tonal target, dB per third (normalised), and its tolerance either side. */
   target: { tone: number[]; tolerance: number[]; side: (number | null)[] };
   locks: Record<ModuleId, boolean>;
   slot: Slot;
+  slots: Record<Slot, SlotInfo>;
   /** Level-matched bypass: the original mix at the master's loudness. */
   compare: boolean;
   compareGainDb: number;
@@ -151,11 +175,12 @@ export type EngineState = {
   sampleRate: number;
   standalone: boolean;
   playing: boolean;
-  history: { canUndo: boolean; canRedo: boolean };
+  history: { canUndo: boolean; canRedo: boolean; undoLabel: string | null; redoLabel: string | null };
   /** The loaded reference track's name (its goal's id is "reference"), or null. */
   reference: string | null;
   /** A problem to say, such as a reference file that is not a song. */
   notice: string | null;
+  noticeCode: NoticeCode | null;
 };
 
 export const ANALYSIS_SECONDS = 12;
@@ -170,7 +195,13 @@ export const DISPLAY_FREQS: readonly number[] = Array.from({ length: 61 }, (_, i
 
 export type Loudness = { momentary: number; shortTerm: number; integrated: number; truePeak: number; maxShortTerm: number };
 
+/** Latest complete PUNCH envelope. Each bin is a linked peak in dBFS over one millisecond. */
+export type PunchHit = { inputDb: number[]; outputDb: number[]; ms: number; sequence: number };
+
 export type Meters = {
+  punchHit: PunchHit | null;
+  /** Instantaneous high-mid reduction in dB, positive, 0 to 1.5. */
+  presenceDb: number;
   input: Loudness;
   output: Loudness;
   /** Deepest reductions since the last tick, dB (positive). */

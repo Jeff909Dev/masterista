@@ -44,6 +44,89 @@ namespace
         return sum;
     }
 
+    // On the club captures the 50–79 Hz thirds average about 5 dB above
+    // 100–200 Hz. Protect the body only when the upper bass is also too
+    // strong in its own right. A missing fundamental alone is not enough.
+    double bassFocus (const SectionAnalysis& a, const Preset& goal)
+    {
+        const auto upper = [] (const ThirdCurve& x) { return (x[7] + x[8] + x[9] + x[10]) / 4; };
+        const auto& x = a.tone;
+        const double excess = upper (x) - upper (goal.tone);
+        const double gap = (x[4] + x[5] + x[6]) / 3 - upper (x);
+        return std::clamp (std::min ((excess - 2) / 2, (4 - gap) / 1.5), 0.0, 1.0);
+    }
+
+    // At the top of a low-mid dip, move an existing boost down one third
+    // to protect the adjacent, already balanced third.
+    void refineLowMid (EqBand& band, size_t centre, const ThirdCurve& heard, const ThirdCurve& goal, double floor)
+    {
+        const auto error = [&] (size_t t) { return heard[t] - goal[t]; };
+        if (error (13) > -1.5 || heard[centre - 1] < floor)
+            return;
+        const double dip = std::min (-error (centre - 1), -error (centre));
+        if (dip > 1 && error (centre + 1) >= 0)
+        {
+            const double shift = std::clamp ((dip - 1) / 0.75, 0.0, 1.0);
+            band.freq = std::round (std::lerp (band.freq, thirdCentre ((int) centre - 1), shift));
+        }
+        else if (dip > 1.5 && error (centre + 1) < -1.5)
+            band.gain = std::min (kMaxBoost, band.gain + 0.3);
+    }
+
+    // Refine existing moves only. A hole at 2 kHz can coexist with too much
+    // 4–5 kHz. A wide cut across both also lowers the normalising mean.
+    void refineClubPresence (ChainSettings& s, const ThirdCurve& heard, const ThirdCurve& goal, double floor)
+    {
+        const auto error = [&] (size_t t) { return heard[t] - goal[t]; };
+        const double excess = 0.5 * (error (23) + error (24));
+        const double edge = std::clamp ((excess - 0.75) / 0.5, 0.0, 1.0);
+        if (edge == 0 || error (23) <= 0 || error (24) <= 0)
+            return;
+
+        const auto move = [] (EqBand& b, double amount, double freq, double gain, double q)
+        {
+            b.freq = std::round (std::lerp (b.freq, freq, amount));
+            b.gain = std::round (10 * std::clamp (b.gain + amount * gain, kMaxCut, kMaxBoost)) / 10;
+            b.q = std::round (100 * std::lerp (b.q, q, amount)) / 100;
+        };
+        double fill = 0;
+        bool hasCut = false;
+        for (size_t i = 2; i <= 5; ++i)
+        {
+            auto& bell = s.bands[i];
+            if (bell.freq >= 1900 && bell.freq <= 2600 && bell.gain > 0
+                && heard[20] >= floor && heard[21] >= floor && error (20) < -2 && error (21) < -2)
+            {
+                const double deficit = -0.5 * (error (20) + error (21));
+                fill = edge * std::clamp ((deficit - 3) / 3, 0.0, 1.0);
+                move (bell, fill, 2200, 1.5, 1.5);
+            }
+            if (bell.freq >= 3900 && bell.freq <= 5100 && bell.gain < 0)
+            {
+                // Keep the cut off the hats and the lower part of the click.
+                hasCut = true;
+                if (bell.q < 1.35)
+                    move (bell, edge, 4300, -0.7, 1.35);
+                else if (fill > 0)
+                    move (bell, fill, 4500, -1.0, 2.0);
+            }
+        }
+        if (fill == 0)
+            return;
+
+        // The boost also feeds the presence detector's midrange reference.
+        // Recover up to 1 dB of sensitivity, leaving the DSP floors intact.
+        s.presenceRatio *= std::pow (10.0, -fill / 10);
+        auto& shelf = s.bands.back();
+        if (shelf.freq == 6000 && shelf.gain < 0 && error (25) > 0 && error (26) > 0)
+        {
+            // Confirm the excess above 10 kHz independently. A shallower
+            // transition also reaches the edge when all four bells are busy.
+            const double air = std::clamp (std::min (error (28), error (29)) - 1.5, 0.0, 1.0);
+            move (shelf, fill * air, 8000, hasCut ? -1.6 : -1.8, hasCut ? 0.6 : 0.4);
+        }
+    }
+
     /** The response of one band per dB of its gain, at every third (its shape for least squares). */
     ThirdCurve unitResponse (BandType type, double freq, double gain, double q, double rate)
     {
@@ -335,13 +418,18 @@ ChainSettings suggest (const SectionAnalysis& a, const Preset& goal, const Chain
         // reduction exceeds 3 dB. A locked LIMIT need not follow this goal.
         s.punchOn = true;
         double psr = a.psr;
+        double support = 0;
         if (a.spectrum.valid && ! locks.limit && goal.punch > 0)
         {
             const double target = kLoudnessTargets[(size_t) nearestLoudness (goal.loudness)];
             const double available = goal.ceiling - target;
-            psr -= std::clamp (a.psr - available - 3.0, 0.0, 4.0);
+            const double loss = a.psr - available;
+            psr -= std::clamp (loss - 3.0, 0.0, 4.0);
+            // A more selective bass cut leaves more body behind each hit.
+            if (goal.usesClubCurve && target >= -8 && ! locks.eq)
+                support = 0.15 * bassFocus (a, goal) * std::clamp ((loss - 3) / 2, 0.0, 1.0);
         }
-        s.punch = std::clamp (goal.punch + std::clamp ((12 - psr) * 0.05, -0.15, 0.25), -1.0, 1.0);
+        s.punch = std::clamp (goal.punch + std::clamp ((12 - psr) * 0.05, -0.15, 0.25) + support, -1.0, 1.0);
         s.punch = std::round (s.punch * 100) / 100;
     }
 
@@ -376,7 +464,8 @@ ChainSettings suggest (const SectionAnalysis& a, const Preset& goal, const Chain
             {
                 // The low bands only ever narrow; the upper ones open or narrow, gently.
                 const double move = 0.6 * (want - a.side[b]);
-                v = b < 2 ? std::clamp (move, -6.0, 0.0) : std::clamp (move, -3.0, 3.0);
+                const double narrow = b == 2 && goal.usesClubCurve && goal.loudness >= -8 ? -4.5 : -3.0;
+                v = b < 2 ? std::clamp (move, -6.0, 0.0) : std::clamp (move, narrow, 3.0);
                 v = std::round (v * 2) / 2;
             }
             s.sideDb[b] = v;
@@ -525,9 +614,26 @@ Tailored tailor (const Section& section, const SectionAnalysis& a, const Preset&
             const double error = excess (1);
             const double move = std::clamp (0.75 * (std::abs (error) - 0.75), 0.0, 1.0);
             if (band.gain > 0 && error < 0 && heard[(size_t) centre] >= floor)
+            {
                 band.gain = std::min (kMaxBoost, std::round (10 * (band.gain + move)) / 10);
+                if (goal.usesClubCurve && target >= -8 && s.eqOn && centre >= 14 && centre <= 17)
+                    refineLowMid (band, (size_t) centre, heard, goal.tone, floor);
+            }
             else if (band.gain < 0 && error > 0 && band.freq < 500)
+            {
                 band.gain = std::max (kMaxCut, std::round (10 * (band.gain - 0.5 * move)) / 10);
+                // When a shelf and a bell both cut the bass, concentrate the
+                // second cut on the surplus. Spare more of the neighbouring
+                // notes when there is more headroom at the selected target.
+                if (goal.usesClubCurve && target >= -8 && s.eqOn && s.limitOn && s.punchOn && s.punch > 0
+                    && band.freq >= 125 && band.freq <= 200 && s.bands[1].gain < 0)
+                {
+                    const double focus = bassFocus (a, goal) * std::clamp ((error - 2) / 1.5, 0.0, 1.0);
+                    const double q = 2 + std::clamp ((s.ceilingDb - target - 5.5) / 2, 0.0, 1.0);
+                    band.q = std::round (100 * std::lerp (band.q, q, focus)) / 100;
+                    band.gain = std::max (kMaxCut, std::round (10 * (band.gain - 0.5 * focus)) / 10);
+                }
+            }
         }
         // Fit the static curve first, so that it cannot boost against a moving
         // cut. Only arm it on loud masters with excess across 3.16–5.01 kHz.
@@ -542,8 +648,13 @@ Tailored tailor (const Section& section, const SectionAnalysis& a, const Preset&
                 const double mid = detectorPower (goal.tone, kAnchorHz, kAnchorQ, a.sampleRate);
                 if (mid > 0 && std::isfinite (high / mid))
                     s.presenceRatio = std::pow (10.0, 2.0 / 10) * (high / mid); // 2 dB above the goal
+                if (goal.usesClubCurve && s.presenceRatio > 0 && a.sampleRate >= 32000)
+                    refineClubPresence (s, heard, goal.tone, floor);
             }
         }
+        // A retuned bell can cross a spare in the same octave.
+        if (goal.usesClubCurve && target >= -8)
+            std::sort (s.bands.begin() + 2, s.bands.begin() + 6, [] (const EqBand& x, const EqBand& y) { return x.freq < y.freq; });
         solved = solveGain (section, s, target);
         s.gainDb = solved.gainDb;
     }

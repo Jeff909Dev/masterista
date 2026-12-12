@@ -107,3 +107,63 @@ renders the section, measures what glue, punch, drive and the limiter did to the
 the EQ again for it (`tailor` in plugin/src/analysis/Assistant.cpp).
 
 The follow-up [sound measurements and listening guide](sound.md) compares two house mixes at four loudness goals, with distortion, inter-sample peak, kick recovery and CPU measurements against the frozen baseline.
+
+## Club cross-check, 12 December 2026
+
+The original 39-record calibration survives as a median curve and two collection counts.
+There is no track manifest in the project. Its 29-record subset came from the collection of
+34 used in the next check. Adding 39 and 34 would give overlapping observations. We retained
+the original target and measured both collections again, including all 34 and a much larger
+sample from the first collection. Exact membership of the historic 39 and their ranges
+cannot be reconstructed from their median.
+
+The new survey used the plug-in reader and an independent decode check. Of 651 readable stereo
+files lasting 60–600 s at 44.1 kHz or higher, 335 met the broad music selection. This included
+the 34-file collection and genre tags containing house or deep tech, or equal to dance, electro,
+electronic, electronica or techno. We removed 39 with FFmpeg decode errors, one with a duration
+disagreement over a second and 34 probable duplicates. One faulty decode reported +154.8 LUFS.
+Duplicate checks used matching recording identifiers, matching artist and title tags, or both
+a duration difference under 2 s and a mean absolute difference under 0.3 dB over 50 Hz–10 kHz.
+The broad set has 261 records. The closer genre check applies the same quality checks to house
+and deep tech tags plus the 32 dance or electro entries from the smaller collection. It has
+160 records, including 40 FLACs. These overlapping groups test sensitivity to selection.
+
+Each cell gives the median and full range in dB across records. Average the specified thirds in
+dB per file first, relative to its 251 Hz–3.98 kHz mean, except for the explicit 1 kHz comparison.
+The first two columns of numbers use the loudest 12 s as in calibration. The last two use the
+entire arrangement, as in the master comparison.
+
+| Region | 261, capture | 160, capture | 261, whole | 160, whole |
+|---|---:|---:|---:|---:|
+| 2–6 kHz | −1.42 (−10.10 to 2.64) | −1.35 (−9.48 to 2.64) | −1.52 (−8.37 to 2.87) | −1.42 (−7.51 to 2.87) |
+| 4–5 kHz | −1.55 (−12.92 to 4.61) | −1.54 (−12.92 to 4.15) | −1.41 (−10.66 to 4.37) | −1.20 (−10.66 to 4.37) |
+| 6.3–10 kHz | −0.85 (−13.52 to 8.04) | −0.61 (−13.18 to 7.41) | −0.83 (−11.10 to 6.55) | −0.45 (−10.25 to 6.55) |
+| 12.6 kHz | −4.45 (−19.45 to 6.10) | −4.33 (−19.45 to 3.91) | −4.21 (−15.41 to 3.53) | −4.16 (−13.52 to 3.11) |
+| 15.8 kHz | −10.66 (−70.31 to 3.33) | −10.57 (−31.53 to 0.11) | −10.65 (−62.42 to 0.66) | −10.69 (−25.87 to 0.66) |
+| 398–631 Hz | 0.54 (−4.14 to 7.49) | 0.49 (−4.14 to 7.49) | 0.80 (−3.09 to 6.81) | 0.75 (−3.09 to 5.71) |
+| 158 Hz vs 1 kHz | 5.52 (−12.62 to 18.45) | 5.47 (−6.50 to 17.02) | 5.72 (−8.66 to 18.37) | 5.81 (−3.28 to 18.37) |
+
+Across all 34, whole-song 4–5 kHz is −2.16 (−6.39 to 4.37), hats −1.77 (−11.10 to 5.84)
+and 158 Hz versus 1 kHz +4.50 (−2.28 to 12.83). The 40 FLACs give −1.34 (−10.66 to 1.97),
+−0.40 (−10.25 to 6.28) and +5.19 (−3.28 to 13.43) respectively. The 28 records specifically
+tagged tech house give −0.94 (−3.71 to 2.11) at 4–5 kHz. Differences in genre, arrangement and
+codec matter, particularly above 10 kHz. The calibrated club curve stores −1 dB at both 4 and
+5 kHz, −0.93 after normalisation. The evidence supports a more selective fit on bright material.
+It gives little reason to move the target for every club record.
+
+To check whether the quieter references drive the result, group the same records by maximum
+three-second loudness measured on the full song. Each group starts 0.5 LU below its centre
+and ends just below 0.5 LU above. Cells give whole-song 4–5 kHz medians and ranges in dB.
+All three loudness groups put the median below −1 dB in both selections.
+
+| ST centre, LUFS | Count from 261 | 4–5 kHz | Count from 160 | 4–5 kHz |
+|---|---:|---:|---:|---:|
+| −8 | 51 | −1.48 (−6.39 to 4.37) | 32 | −1.22 (−6.39 to 4.37) |
+| −7 | 77 | −1.53 (−6.12 to 3.26) | 51 | −1.13 (−5.25 to 3.26) |
+| −6 | 60 | −1.11 (−5.36 to 2.51) | 44 | −1.11 (−5.36 to 2.51) |
+
+On the 261 captures the median difference between the 50–79 and 100–200 Hz groups is +5.15 dB
+(middle half +3.45 to +6.70). The 160 give +5.22 (+3.68 to +6.94). This relationship is the
+basis of the conditional low-end adjustment in [Round 3](sound.md). The same captures give
+median side minus mid of −32.85 / −12.40 / −7.38 / −6.88 dB in the four bands for the 261,
+and −34.36 / −12.37 / −6.96 / −7.01 for the 160.

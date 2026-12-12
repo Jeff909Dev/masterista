@@ -95,6 +95,17 @@ TEST ("state: ANALYZE listens, tailors the preset and solves the loudness")
         CHECK (v.result->louderDb > 3);
     }
     CHECK (param (p, "limit.gain") > 3);
+    const auto fit = bridge::toVar (v)["lastFit"];
+    CHECK (fit["action"].toString() == "analysis");
+    NEAR ((double) fit["gainDb"], param (p, "limit.gain"), 1e-4);
+    CHECK (fit["changes"]["eq"].size() > 0);
+    CHECK (fit["changes"]["limit"].size() > 0);
+    if (v.lastFit)
+        for (const auto& c : v.lastFit->changes)
+        {
+            CHECK (c.before != c.after);
+            NEAR (c.after, param (p, c.id.c_str()), 1e-4);
+        }
     CHECK (param (p, "stereo.1") <= kSideMonoDb + 1e-3);
 
     // A move from the page marks the preset modified and solves the loudness again.
@@ -104,6 +115,37 @@ TEST ("state: ANALYZE listens, tailors the preset and solves the loudness")
     p.state().tick();
     p.state().finishJobs();
     NEAR (p.state().view().result->masterMaxShortTerm, -7, 0.15);
+    CHECK (juce::JSON::toString (fit) == juce::JSON::toString (bridge::toVar (p.state().view())["lastFit"]));
+
+    // Undo while a different goal is still refining, then redo that pending fit.
+    const auto editedGain = param (p, "limit.gain");
+    p.state().apply (cmd::PresetLoad { "pop/balanced" });
+    CHECK (p.state().view().matching);
+    p.state().apply (cmd::HistoryUndo {});
+    p.state().finishJobs();
+    NEAR (param (p, "limit.gain"), editedGain, 1e-4);
+    CHECK (p.state().view().lastFit->action == "analysis");
+    p.state().apply (cmd::HistoryRedo {});
+    p.state().finishJobs();
+    const auto redone = p.state().view();
+    CHECK (redone.lastFit && redone.lastFit->action == "goal" && redone.lastFit->gainDb.has_value());
+    CHECK (! redone.matching);
+    // A manually set gain in the overwritten slot must also survive the next worker result.
+    p.state().apply (cmd::SlotSelect { true });
+    p.state().apply (cmd::ParamSet { "limit.gain", 1.25 });
+    p.state().apply (cmd::SlotSelect { false });
+    p.state().apply (cmd::SlotCopy {});
+    p.state().apply (cmd::HistoryUndo {});
+    p.state().apply (cmd::SlotSelect { true });
+    p.state().finishJobs();
+    NEAR (param (p, "limit.gain"), 1.25, 1e-4);
+    p.state().apply (cmd::SlotSelect { false });
+    const auto saved = p.state().save();
+    CHECK (p.state().restore (saved.getData(), (int) saved.getSize()));
+    const auto restored = p.state().view();
+    CHECK (restored.lastFit && restored.lastFit->gainDb.has_value());
+    if (restored.lastFit && restored.lastFit->gainDb)
+        NEAR (*restored.lastFit->gainDb, param (p, "limit.gain"), 1e-4);
 }
 
 TEST ("state: a saved session comes back with its parameters, preset, locks and analysis")
@@ -214,8 +256,11 @@ TEST ("reference: a finished song becomes the goal, and comes back with the sess
     auto v = p.state().view();
     CHECK (v.presetId == "reference");
     CHECK (v.referenceName == "Masterista Reference Test");
+    CHECK (v.lastFit && v.lastFit->action == "reference");
     NEAR (referenceLevel (v.targetTone), 0.0, 1e-9);
     CHECK (v.notice.empty());
+    CHECK (bridge::toVar (v)["noticeCode"].isVoid());
+    CHECK (v.undoLabel == "Reference loaded");
 
     juce::MemoryBlock saved;
     p.getStateInformation (saved);
@@ -234,7 +279,38 @@ TEST ("reference: a finished song becomes the goal, and comes back with the sess
     p.state().finishJobs();
     v = p.state().view();
     CHECK (! v.notice.empty());
+    CHECK (bridge::toVar (v)["noticeCode"].toString() == "reference.unreadable");
     CHECK (v.presetId == "reference");
+    const auto unsupported = folder.getChildFile ("test.unknown");
+    unsupported.replaceWithText ("hello");
+    auto load = [&] (const juce::File& song)
+    {
+        CHECK (! p.state().apply (cmd::ReferenceFile { song.getFullPathName().toStdString() }));
+        CHECK (p.state().view().noticeCode.empty());
+        p.state().finishJobs();
+        return p.state().view().noticeCode;
+    };
+    CHECK (load (unsupported) == "reference.unsupported");
+    const auto shortFile = folder.getChildFile ("short.wav");
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream (shortFile.createOutputStream());
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions {}
+            .withSampleRate (44100).withNumChannels (2).withBitsPerSample (24));
+        CHECK (writer != nullptr);
+        if (writer)
+        {
+            juce::AudioBuffer<float> audio (2, 44100);
+            audio.clear();
+            writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+        }
+    }
+    CHECK (load (shortFile) == "reference.tooShort");
+    CHECK (p.state().view().presetId == "reference");
+    CHECK (load (file).empty());
+    CHECK (p.state().view().notice.empty());
+    shortFile.deleteFile();
+    unsupported.deleteFile();
     file.deleteFile();
     text.deleteFile();
     folder.deleteFile();
@@ -315,4 +391,238 @@ TEST ("processor: ANALYZE publishes the fitted presence threshold for a bright c
     p.state().finishJobs();
     CHECK (p.state().view().phase == 3);
     NEAR (p.state().current().presenceRatio, 0.58, 0.02);
+    CHECK ((bool) bridge::toVar (p.state().view())["presenceArmed"]);
+}
+
+TEST ("fit: changes are per module, survive saving and follow settings through history")
+{
+    MasteristaProcessor p;
+    auto& state = p.state();
+    CHECK (! state.view().lastFit);
+    state.apply (cmd::PresetLoad { "pop/balanced" });
+    CHECK (bridge::toVar (state.view())["lastFit"]["action"].toString() == "goal");
+    state.apply (cmd::ParamSet { "eq.3.gain", 7 });
+    const auto glueMode = param (p, "glue.mode");
+    state.apply (cmd::ParamSet { "glue.amount", 0.81 });
+    state.apply (cmd::ParamSet { "punch.amount", -0.5 });
+    state.apply (cmd::LockSet { Module::punch, true });
+    state.apply (cmd::PresetLoad { "pop/balanced" });
+    const auto fit = bridge::toVar (state.view())["lastFit"];
+    CHECK (fit["action"].toString() == "reapply");
+    NEAR ((double) fit["context"]["eq.3.gain"], 7, 1e-4);
+    NEAR ((double) fit["context"]["glue.mode"], glueMode, 1e-4);
+    NEAR ((double) fit["context"]["glue.amount"], 0.81, 1e-4);
+    CHECK (fit["gainDb"].isVoid());
+    CHECK (fit["changes"]["punch"].size() == 0);
+    CHECK (fit["changes"]["eq"].size() > 0);
+    if (fit["changes"]["eq"].size() > 0)
+    {
+        const auto row = fit["changes"]["eq"][0];
+        CHECK (row["id"].toString() == "eq.3.gain");
+        NEAR ((double) row["before"], 7, 1e-4);
+        NEAR ((double) row["after"], 0, 1e-4);
+        NEAR ((double) row["hz"], param (p, "eq.3.freq"), 1e-4);
+    }
+    state.apply (cmd::HistoryUndo {});
+    CHECK (bridge::toVar (state.view())["lastFit"]["action"].toString() == "goal");
+    state.apply (cmd::HistoryRedo {});
+    state.apply (cmd::ParamSet { "eq.3.gain", -2 });
+    state.apply (cmd::ParamSet { "glue.mode", 2 });
+    const auto saved = state.save();
+    CHECK (state.restore (saved.getData(), (int) saved.getSize()));
+    CHECK (juce::JSON::toString (fit) == juce::JSON::toString (bridge::toVar (state.view())["lastFit"]));
+}
+
+TEST ("slots: undo and redo restore only the copy destination, including an empty slot")
+{
+    MasteristaProcessor p;
+    auto& s = p.state();
+    auto page = [&] { return bridge::toVar (s.view()); };
+    CHECK ((bool) page()["slots"]["a"]["hasSettings"]);
+    CHECK (page()["slots"]["b"]["presetId"].isVoid());
+    CHECK (page()["history"]["undoLabel"].isVoid());
+    s.apply (cmd::SlotCopy {});
+    CHECK (page()["history"]["undoLabel"].toString() == "A/B copy");
+    CHECK (! (bool) page()["slots"]["b"]["differs"]);
+    s.apply (cmd::SlotCopy {});  // identical, no extra step
+    s.apply (cmd::HistoryUndo {});
+    CHECK (! s.view().slots[1].hasSettings);
+    CHECK (! s.view().canUndo);
+    CHECK (page()["history"]["redoLabel"].toString() == "A/B copy");
+    s.apply (cmd::HistoryRedo {});
+    s.apply (cmd::SlotSelect { true });
+    s.apply (cmd::PresetLoad { "pop/balanced" });
+    s.apply (cmd::ParamSet { "eq.3.gain", 4 });
+    CHECK (s.view().undoLabel == "EQ band 3 gain");
+    s.apply (cmd::SlotSelect { false });
+    CHECK (s.view().slots[1].differs);
+    CHECK (page()["slots"]["b"]["presetId"].toString() == "pop/balanced");
+    s.apply (cmd::SlotCopy {});
+    CHECK (! s.view().slots[1].differs);
+    s.apply (cmd::HistoryUndo {});
+    CHECK (s.view().slots[1].differs && ! s.view().slotB);
+    CHECK (! s.view().lastFit);
+    s.apply (cmd::SlotSelect { true });
+    CHECK (s.view().presetModified && s.view().lastFit);
+    NEAR (param (p, "eq.3.gain"), 4, 1e-4);
+    s.apply (cmd::HistoryRedo {});
+    CHECK (s.view().slotB && ! s.view().presetModified && ! s.view().lastFit);
+    CHECK (s.view().presetId == kDefaultPreset);
+    s.apply (cmd::HistoryUndo {});
+    s.apply (cmd::HistoryUndo {});
+    CHECK (s.view().undoLabel.starts_with ("Goal: Pop"));
+    CHECK (s.view().redoLabel == "EQ band 3 gain");
+}
+
+TEST ("PUNCH: only complete linked hits are published and held through silence")
+{
+    PunchMeter meter;
+    meter.prepare (44100);
+    for (int i = 0; i < 6614; ++i)
+        meter.push (0.25f, 0.5f);
+    CHECK (! meter.latest());
+    meter.push (0.25f, 0.5f);
+    const auto first = meter.latest();
+    CHECK (first.has_value());
+    if (! first)
+        return;
+    NEAR (first->inputDb.front(), -12.0412, 0.001);
+    NEAR (first->outputDb.back(), -6.0206, 0.001);
+    for (int i = 0; i < 15000; ++i)
+        meter.push (0.001f, 0.001f);
+    CHECK (meter.latest()->sequence == first->sequence);
+    for (int i = 0; i < 8000; ++i)
+        meter.push (0.5f, 0.25f);
+    const auto second = meter.latest();
+    CHECK (second && second->sequence != first->sequence);
+    if (second)
+        NEAR (second->outputDb.front(), -12.0412, 0.001);
+    meter.prepare (48000);
+    CHECK (! meter.latest());
+}
+
+TEST ("processor: PUNCH meters measure the attack before and after shaping across host blocks")
+{
+    MasteristaProcessor p;
+    p.setPlayConfigDetails (2, 2, 48000, 127);
+    p.state().apply (cmd::ParamSet { "punch.amount", 1.0 });
+    p.prepareToPlay (48000, 127);
+    CHECK (bridge::toVar (p.takeMeters())["punchHit"].isVoid());
+    juce::AudioBuffer<float> audio (2, 127);
+    juce::MidiBuffer midi;
+    for (int block = 0; block < 160; ++block)
+    {
+        audio.clear();
+        if (block >= 80 && block < 84)
+            for (int i = 0; i < audio.getNumSamples(); ++i)
+                audio.setSample (1, i, 0.4f);
+        p.processBlock (audio, midi);
+    }
+    const auto hit = bridge::toVar (p.takeMeters())["punchHit"];
+    CHECK ((int) hit["ms"] == 150);
+    CHECK (hit["inputDb"].size() == 150 && hit["outputDb"].size() == 150);
+    if (hit.isObject())
+    {
+        CHECK ((double) hit["outputDb"][3] > (double) hit["inputDb"][3] + 1);
+        CHECK ((double) hit["inputDb"][0] > -12);
+        CHECK ((double) hit["inputDb"][149] < -40);
+    }
+}
+
+TEST ("processor: instantaneous presence reduction follows the fitted bell and EQ amount")
+{
+    MasteristaProcessor p;
+    constexpr int rate = 48000, block = 480;
+    p.setPlayConfigDetails (2, 2, rate, block);
+    p.prepareToPlay (rate, block);
+    CHECK (! (bool) bridge::toVar (p.state().view())["presenceArmed"]);
+    auto measure = [&]
+    {
+        juce::AudioBuffer<float> audio (2, block);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 60; ++b)
+        {
+            for (int i = 0; i < block; ++i)
+            {
+                const auto x = (float) (0.7 * std::sin (2 * std::numbers::pi * kPresenceHz * i / rate));
+                audio.setSample (0, i, x);
+                audio.setSample (1, i, x);
+            }
+            p.processBlock (audio, midi);
+        }
+        return (double) bridge::toVar (p.takeMeters())["presenceDb"];
+    };
+    NEAR (measure(), 0, 0.001);
+    p.state().presenceRatio = 0.58;
+    NEAR (measure(), 1.5, 0.01);
+    p.state().apply (cmd::ParamSet { "eq.mix", 0.5 });
+    NEAR (measure(), 0.75, 0.01);
+    for (const auto* id : { "eq.mix", "limit.on", "eq.on" })
+    {
+        p.state().apply (cmd::ParamSet { id, 0 });
+        NEAR (measure(), 0, 0.01);
+        CHECK (p.state().view().presenceArmed);
+        p.state().apply (cmd::ParamSet { id, 1 });
+        NEAR (measure(), 1.5, 0.01);
+    }
+}
+
+TEST ("PUNCH: the meter tap leaves every sample and the reported latency unchanged")
+{
+    MasterChain plain, metered;
+    PunchMeter hit;
+    constexpr int rate = 48000, block = 512;
+    hit.prepare (rate);
+    plain.prepare (rate, block);
+    metered.prepare (rate, block);
+    ChainSettings s;
+    s.punch = -0.5;
+    s.drive = 0.3;
+    s.presenceRatio = 0.58;
+    plain.snapTo (s);
+    metered.snapTo (s);
+    CHECK (plain.latency() == metered.latency());
+    auto a = test::pink (0.25, 1, rate);
+    auto b = a;
+    ChainMeters dry, wet;
+    wet.punchMeter = &hit;
+    for (int i = 0; i < a.size(); i += block)
+    {
+        const int n = std::min (block, a.size() - i);
+        plain.process (a.left.data() + i, a.right.data() + i, n, s, dry);
+        metered.process (b.left.data() + i, b.right.data() + i, n, s, wet);
+    }
+    CHECK (hit.latest().has_value());
+    CHECK (a.left == b.left && a.right == b.right);
+}
+
+TEST ("processor: 48 kHz processing cost with live PUNCH and presence metering")
+{
+    constexpr int rate = 48000, block = 512, duration = 4;
+    MasteristaProcessor p;
+    p.setPlayConfigDetails (2, 2, rate, block);
+    p.prepareToPlay (rate, block);
+    p.state().presenceRatio = 0.58;
+    p.state().apply (cmd::ParamSet { "punch.amount", 0.3 });
+    p.state().apply (cmd::ParamSet { "limit.drive", 0.4 });
+    p.state().apply (cmd::ParamSet { "limit.gain", 10 });
+    const auto source = test::pink (0.8, duration, rate);
+    juce::MidiBuffer midi;
+    std::array<double, 5> load {};
+    for (auto& trial : load)
+    {
+        auto audio = source;
+        const double start = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < audio.size(); i += block)
+        {
+            float* channels[] = { audio.left.data() + i, audio.right.data() + i };
+            juce::AudioBuffer<float> buffer (channels, 2, std::min (block, audio.size() - i));
+            p.processBlock (buffer, midi);
+        }
+        trial = (juce::Time::getMillisecondCounterHiRes() - start) / (duration * 10);
+    }
+    std::sort (load.begin(), load.end());
+    // Report the median without a machine-dependent timing assertion on shared CI runners.
+    std::cout << "      48 kHz, 512 samples: " << load[2] << "% of one core\n";
+    CHECK (p.takeMeters().punchHit.has_value());
 }

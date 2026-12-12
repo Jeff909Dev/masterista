@@ -4,6 +4,7 @@ import { goalLufs, runChecks, type Check } from "../../domain/checks";
 import { level, signed } from "../../domain/format";
 import { useEngine, useFeed } from "../../state/use-engine";
 import { Button } from "../controls/button";
+import { FitSummary } from "./fit-summary";
 import { IconAnalyze } from "../icons";
 
 /** ANALYZE, what it found, and the six checks. */
@@ -76,7 +77,7 @@ export function AnalyzePanel({ state }: { state: EngineState }) {
           </Button>
         )}
       </div>
-      <Feedback state={state} status={fault || (undo ? `${undo} · edits replaced` : status)}
+      <Feedback state={state} status={fault || undo || status}
         error={!!fault || (!undo && missed && !state.compare)}
         showAdvice={resultReady && !missed && !fault && !undo && !state.compare}
         onUndo={undo ? () => {
@@ -93,10 +94,11 @@ export function AnalyzePanel({ state }: { state: EngineState }) {
           <>
             <span className="text-[30px] leading-none font-semibold tracking-[-0.02em]">{reading}<span className="ml-1 text-[15px] font-medium text-[var(--muted)]">{busy || !result ? "s" : "dB"}</span></span>
             <span className="font-mono text-[11px] tracking-[0.06em] text-[var(--muted)]">{listening ? `OF ${ANALYSIS_SECONDS} s` : solving ? "CAPTURED" : result ? comparison : "OF MUSIC TO FIT THE CHAIN TO YOUR GOAL"}</span>
+            {state.lastFit && resultReady && <span className="ml-auto shrink-0 text-[11px] text-[var(--muted)]">{Math.round(result.seconds)} s capture</span>}
           </>
         )}
       </div>
-      <div className="analysis-readings">
+      <div className="analysis-readings @container">
         <Readings state={state} />
       </div>
     </div>
@@ -106,19 +108,20 @@ export function AnalyzePanel({ state }: { state: EngineState }) {
 function Readings({ state }: { state: EngineState }) {
   const r = state.analysis.result;
   const previous = state.analysis.phase === "listening" || state.analysis.phase === "solving" || state.analysis.matching;
+  const fit = previous ? null : state.lastFit;
   const capture = r ? `${previous ? "Previous " : ""}${Math.round(r.seconds)} s capture` : "After analysis";
   const cells: [string, string, string, string][] = [
-    ["MIX", r ? level(r.input.maxShortTerm) : "—", "LUFS", "Your mix's loudest 3 s, as ANALYZE heard it"],
-    ["MASTER", r ? level(r.master.maxShortTerm) : "—", "LUFS", "The master's loudest 3 s of the same part"],
+    [fit ? "MIX · 3 s" : "MIX", r ? level(r.input.maxShortTerm) : "—", "LUFS", "Your mix's loudest 3 s, as ANALYZE heard it"],
+    [fit ? "MASTER · 3 s" : "MASTER", r ? level(r.master.maxShortTerm) : "—", "LUFS", "The master's loudest 3 s of the same part"],
     ["MIX PEAK", r ? level(r.input.truePeak, 1, -95) : "—", "dBTP", "Your mix's true peak"],
     ["MIX DYN", r ? r.input.psr.toFixed(1) : "—", "dB", "Mix dynamics (peak-to-loudness ratio, PSR) measures how far the peaks sit above the loudness."],
   ];
   return (
-    <div aria-label="Captured section readings" role="group" className="grid grid-cols-4 gap-y-1 rounded-[var(--stp-radius-sm)] px-1 py-1.5" style={{ background: "var(--display)", boxShadow: "var(--stp-relief-down)" }}>
-      <div className="col-span-4 mx-2 flex items-baseline justify-between border-b border-[var(--border)] pb-1 font-mono text-[10px] tracking-[0.1em] text-[var(--muted)]">
+    <div aria-label="Captured section readings" role="group" className={`grid grid-cols-4 gap-y-1 rounded-[var(--stp-radius-sm)] px-1 ${fit ? "py-1" : "py-1.5"}`} style={{ background: "var(--display)", boxShadow: "var(--stp-relief-down)" }}>
+      {fit ? <FitSummary fit={fit} /> : <div className="col-span-4 mx-2 flex items-baseline justify-between border-b border-[var(--border)] pb-1 font-mono text-[10px] tracking-[0.1em] text-[var(--muted)]">
         <span>LOUDNESS · LOUDEST 3 s</span>
         <span className="font-sans text-[11px] tracking-normal">{capture}</span>
-      </div>
+      </div>}
       {cells.map(([label, value, unit, title]) => (
         <div key={label} className="flex flex-col gap-0.5 px-2 whitespace-nowrap" title={title}>
           <span className="font-mono text-[10px] tracking-[0.14em] text-[var(--muted)]">{label}</span>
@@ -133,7 +136,7 @@ function Readings({ state }: { state: EngineState }) {
 }
 
 function UndoReplacement({ onUndo }: { onUndo: () => void }) {
-  const { dismissReplacement } = useEngine();
+  const { dismissReplacement, state } = useEngine();
   const [hold, setHold] = useState(false);
   useEffect(() => {
     if (hold) return;
@@ -142,7 +145,7 @@ function UndoReplacement({ onUndo }: { onUndo: () => void }) {
   }, [hold, dismissReplacement]);
   return (
     <Button size="xs" className="font-mono tracking-[0.08em] focus-visible:outline-offset-[-2px]!"
-      ariaLabel="Undo replacement" onClick={onUndo} onFocus={() => setHold(true)} onBlur={() => setHold(false)}
+      ariaLabel={`Undo ${state?.history.undoLabel ?? "change"}`} onClick={onUndo} onFocus={() => setHold(true)} onBlur={() => setHold(false)}
       onPointerEnter={() => setHold(true)} onPointerLeave={e => setHold(e.currentTarget === document.activeElement)}>UNDO</Button>
   );
 }
@@ -177,7 +180,7 @@ function Feedback({ state, status, error, showAdvice, onUndo }: {
     <>
       <div className={`analysis-status flex items-center gap-2 text-[13px] leading-[18px] ${error || problem ? "text-[var(--mst-bad)]" : "text-[var(--foreground)]"}`}>
         {/* Only changes to the task are live announcements. The list exposes every meter detail. */}
-        <span role="status" className={problem ? "sr-only" : undefined}>{status}</span>
+        <span role="status" className={problem ? "sr-only" : onUndo ? "min-w-0 truncate" : undefined}>{status}</span>
         {onUndo && <UndoReplacement key={status} onUndo={onUndo} />}
         {problem && <span aria-hidden="true"><strong>{problem.label}</strong> · {problem.detail}</span>}
       </div>

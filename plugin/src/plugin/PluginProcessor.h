@@ -84,6 +84,7 @@ private:
     std::unique_ptr<juce::FileLogger> logger;
     mst::PluginState pluginState;
     mst::MasterChain chain, compareChain;
+    mst::PunchMeter punchMeter;
     mst::LoudnessMeter inputMeter, outputMeter;
     mst::Demo demo;
     std::vector<float> dryL, dryR, cmpL, cmpR;
@@ -97,7 +98,7 @@ private:
     std::shared_ptr<bool> alive = std::make_shared<bool> (true);
 
     // Meters for the page, written by the audio thread.
-    std::atomic<float> glueGr { 0 }, limitGr { 0 }, punchDb { 0 };
+    std::atomic<float> glueGr { 0 }, limitGr { 0 }, punchDb { 0 }, presenceDb { 0 };
     std::array<std::atomic<float>, 4> peaks {};   // in L, in R, out L, out R (linear)
     std::atomic<double> corrLR { 0 }, corrLL { 0 }, corrRR { 0 };
     SampleRing inputRing, outputRing, midRing, sideRing, scopeMid, scopeSide;

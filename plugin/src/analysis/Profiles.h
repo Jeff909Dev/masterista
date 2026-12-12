@@ -38,6 +38,7 @@ struct Preset
     double drive = 0.2;                  // 0..1
     double loudness = -8, ceiling = -1;
     bool monoLow = true;
+    bool usesClubCurve = false;
 };
 
 struct Library

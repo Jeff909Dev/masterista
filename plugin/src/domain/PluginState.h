@@ -53,6 +53,26 @@ private:
     std::atomic<std::uint64_t> blocks { 0 };
 };
 
+struct FitChange
+{
+    std::string id;
+    double before = 0, after = 0, hz = 0;
+};
+
+struct LastFit
+{
+    std::string action;
+    std::vector<FitChange> changes;
+    std::optional<double> gainDb;
+    std::vector<std::pair<std::string, double>> context;
+};
+
+struct SlotInfo
+{
+    bool hasSettings = false, differs = false;
+    std::string presetId;
+};
+
 struct ResultView
 {
     SectionAnalysis input;
@@ -66,20 +86,24 @@ struct View
 {
     std::vector<std::pair<std::string, double>> params;
     std::string presetId;
-    bool presetModified = false;
+    bool presetModified = false, presenceArmed = false;
     std::vector<std::string> smart;
     int phase = 0;                // 0 idle, 1 listening, 2 solving, 3 ready
     double progress = 0;
     std::string waiting;
     std::optional<ResultView> result;
+    std::optional<LastFit> lastFit;
     ThirdCurve targetTone {};
     std::array<double, kStereoBands> targetSide {};
     Locks locks;
+    std::array<SlotInfo, 2> slots;
     bool slotB = false, compare = false, matching = false;
     double compareGainDb = 0, glueRef = -12, latencyMs = 0, sampleRate = 44100;
     bool standalone = false, playing = false;
     bool canUndo = false, canRedo = false;
+    std::string undoLabel, redoLabel;
     std::string referenceName;   // empty: no reference loaded
+    std::string noticeCode;
     std::string notice;          // a problem the page should say, empty when none
 };
 
@@ -140,15 +164,32 @@ private:
 
     void setParam (const std::string& id, double value);
     void writeSettings (const ChainSettings& s, const Locks& keep);
-    void loadPreset (const Preset& preset);
+    void loadPreset (const Preset& preset, const std::string& action = {});
+    using Values = std::vector<std::pair<std::string, double>>;
+    Values values() const;
+    void recordFit (const Values& before, const std::string& action, bool gainSolved);
+    void invalidateSolve();
+    void cancelJobs();
     void startAnalysis();
     const Preset* findPreset (const std::string& id) const;
     /** Before a change the page asked for: the settings as they are, for UNDO. */
-    void remember();
-    juce::ValueTree snapshot() const;
-    void restoreSnapshot (const juce::ValueTree& snapshot);
-    /** `refine`: also fit the EQ again for what the rest of the chain does (a goal being applied). */
-    void startSolve (bool refine = false);
+    void remember (std::string label, bool copy = false);
+    struct Snapshot
+    {
+        juce::ValueTree params;
+        std::string presetId;
+        bool modified = false;
+        double glueRef = -12, presenceRatio = 0;
+        std::optional<LastFit> fit;
+        std::optional<GainSolution> solution;
+        std::uint64_t captureId = 0;
+        bool fitting = false, matching = false;
+    };
+    Snapshot snapshot();
+    void restoreSnapshot (const Snapshot& snapshot);
+    // A fit may refine EQ. A measurement checks restored settings without moving the gain.
+    enum class SolveMode { match, fit, measure };
+    void startSolve (SolveMode mode = SolveMode::match);
     void bump() noexcept { changes.fetch_add (1, std::memory_order_relaxed); }
 
     struct AnalysisJob
@@ -164,20 +205,34 @@ private:
         double presenceRatio = 0;
     };
 
-    std::vector<juce::ValueTree> past, future;   // message thread: UNDO and REDO
-    std::future<std::optional<Preset>> referenceJob;
+    struct Step
+    {
+        Snapshot saved;
+        bool targetB, copy;
+        std::string label;
+    };
+    void travel (std::vector<Step>& from, std::vector<Step>& to);
+    SlotInfo otherSlot (const Values& active) const;
+    std::vector<Step> past, future;   // message thread: UNDO and REDO
+    enum class ReferenceError { none, unreadable, tooShort, unsupported };
+    struct ReferenceJob
+    {
+        std::optional<Preset> goal;
+        ReferenceError error = ReferenceError::none;
+    };
+    static ReferenceJob readReference (const juce::File& file);
+    std::future<ReferenceJob> referenceJob;
     std::optional<Preset> reference;             // under `lock`: save() reads it
-    std::string notice;
+    ReferenceError referenceError = ReferenceError::none;
     std::shared_ptr<const Section> section;
     std::optional<SectionAnalysis> analysis;
     std::optional<GainSolution> solved;
     std::vector<std::string> smart;
     std::future<AnalysisJob> analysisJob;
     std::future<SolveJob> solveJob;
-    std::atomic<bool> cancel { false };
-    std::uint64_t solveGeneration = 0;
+    std::uint64_t solveGeneration = 0, captureId = 0;
     double solveDueMs = -1;
-    bool resolvePending = false, refinePending = false;
+    std::optional<SolveMode> solveMode;
     int phase = 0;
     double armedAtMs = 0;
     std::uint64_t lastOffered = 0;
@@ -188,7 +243,8 @@ private:
     std::atomic<bool> presetModified { false };
     Locks locks;
     bool slotB = false;
-    std::array<juce::ValueTree, 2> slots;
+    std::array<Snapshot, 2> slots;
+    std::optional<LastFit> lastFit;
     std::set<std::string> gestures;
     std::atomic<bool> applying { false };
     std::atomic<std::uint64_t> changes { 0 };

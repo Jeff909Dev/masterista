@@ -157,6 +157,7 @@ Library parseLibrary (const std::string& json)
             p.id = fam.id + "/" + c["id"].toString().toStdString();
             p.family = fam.id;
             p.name = c["name"].toString().toStdString();
+            p.usesClubCurve = f["curve"].toString() == "club";
             p.tone = fam.tone;
             bend (p.tone, c["tone"]);
             p.stereo = fam.stereo;

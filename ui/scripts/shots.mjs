@@ -32,7 +32,8 @@ async function editEQ(p) {
 async function replacement(p, action) {
   const status = p.locator('.analysis-status')
   await status.getByText(`${action} · edits replaced`, { exact: true }).waitFor()
-  await status.getByRole('button', { name: 'Undo replacement' }).waitFor()
+  await status.getByRole('button', { name: `Undo ${action}`, exact: true }).waitFor()
+  await p.locator('header').getByRole('button', { name: `Undo ${action}`, exact: true }).waitFor()
   assert.equal(await p.getByRole('dialog').count(), 0)
   assert.equal(await p.getByText('EDITED', { exact: true }).count(), 0)
 }
@@ -64,14 +65,21 @@ async function checkRail(p) {
   assert.ok(tick.y + tick.height < stop.y, 'Output markers must clear the goal stops')
 }
 
-async function copyPrompt(p) {
-  await p.getByRole('button', { name: 'Copy A into B' }).click()
-  await p.getByRole('dialog').getByRole('button', { name: 'CANCEL' }).waitFor()
-  assert.equal(await p.locator(':focus').textContent(), 'CANCEL')
+async function copySlot(p, from = 'A', identical = false) {
+  const to = from === 'A' ? 'B' : 'A'
+  await p.getByRole('button', { name: `Copy ${from} into ${to}` }).click()
+  await p.getByText('COPIED', { exact: true }).waitFor()
+  assert.equal(await p.getByRole('dialog').count(), 0)
+  const undo = p.locator('.analysis-status').getByRole('button', { name: 'Undo A/B copy' })
+  if (identical) await undo.waitFor({ state: 'hidden' })
+  else {
+    await p.getByText(`A/B copy · ${from} → ${to}`, { exact: true }).waitFor()
+    await undo.waitFor()
+  }
 }
 
 async function openGoalPanel(page, keyboard = false) {
-  const trigger = page.getByRole('button', { name: /House/ }).first()
+  const trigger = page.locator('#goal-button')
   if (keyboard) await trigger.press('ArrowDown')
   else await trigger.click()
   const panel = page.getByRole('dialog', { name: 'Choose a mastering goal' })
@@ -158,9 +166,7 @@ const SHOTS = [
     await node.press('ArrowUp')
   } },
   { name: '18-slot-copy', query: 'analysis=ready&t=4', act: async (p) => {
-    await copyPrompt(p)
-    await p.getByRole('button', { name: 'REPLACE B' }).click()
-    await p.getByText('COPIED', { exact: true }).waitFor()
+    await copySlot(p)
   } },
   { name: '19-tailoring', query: 't=4', act: async (p) => {
     await p.getByRole('button', { name: 'ANALYZE', exact: true }).click()
@@ -203,11 +209,9 @@ const SHOTS = [
     await p.getByText('MIX DYN', { exact: true }).hover()
     await p.getByRole('tooltip').filter({ hasText: 'peak-to-loudness ratio, PSR' }).waitFor()
   } },
-  { name: '26-copy-confirm', query: 'analysis=ready&t=4', size: min, act: copyPrompt },
+  { name: '26-copy-undo', query: 'analysis=ready&t=4', size: min, act: p => copySlot(p) },
   { name: '27-slot-b', query: 'analysis=ready&t=4', size: min, act: async p => {
-    await copyPrompt(p)
-    await p.keyboard.press('Escape')
-    assert.equal(await p.locator(':focus').getAttribute('aria-label'), 'Copy A into B')
+    await copySlot(p)
     await p.getByRole('radio', { name: 'A', exact: true }).press('ArrowRight')
     await p.getByRole('button', { name: 'Copy B into A' }).waitFor()
   } },
@@ -218,12 +222,12 @@ const SHOTS = [
     await panel.getByRole('searchbox').press('Enter')
     await p.getByText('EDITED', { exact: true }).waitFor()
     await p.getByRole('button', { name: 'REAPPLY', exact: true }).click()
-    await replacement(p, 'Goal reapplied')
+    await replacement(p, 'Reapply: House – Warm and Deep')
   } },
   { name: '29-change-goal-undo', query: 'analysis=ready&t=4', size: min, act: async p => {
     await editEQ(p)
     await p.getByRole('button', { name: 'Next goal' }).click()
-    await replacement(p, 'Goal applied')
+    await replacement(p, 'Goal: Tech House – Subby and Heavy')
   } },
   { name: '30-tech-house', query: 'analysis=ready&t=4', size: min, act: async p => {
     const panel = await openGoalPanel(p)
@@ -292,8 +296,8 @@ const SHOTS = [
     await editEQ(p)
     await p.getByRole('button', { name: 'ANALYZE AGAIN' }).click()
     await p.getByRole('button', { name: 'LISTENING' }).waitFor()
-    assert.equal(await p.getByRole('button', { name: 'Undo replacement' }).count(), 0)
-    await replacement(p, 'Analysis applied')
+    assert.equal(await p.locator('.analysis-status').getByRole('button', { name: /^Undo / }).count(), 0)
+    await replacement(p, 'Analysis')
   } },
   { name: '47-previous-capture', query: 'analysis=ready&t=4', size: min, act: async p => {
     await p.getByRole('button', { name: 'ANALYZE AGAIN' }).click()
@@ -367,9 +371,9 @@ const SHOTS = [
     const panel = await openGoalPanel(p)
     await panel.getByRole('button', { name: /load a reference track/i }).click()
     await editEQ(p)
-    await p.getByRole('button', { name: /Favourite Club Master/ }).click()
+    await p.locator('#goal-button').filter({ hasText: 'Favourite Club Master' }).click()
     await panel.getByRole('button', { name: /load a reference track/i }).click()
-    await replacement(p, 'Reference applied')
+    await replacement(p, 'Reference loaded')
   } },
   { name: '61-comparison-error', query: 'analysis=ready&compare=reject&t=4', size: min, act: async p => {
     const bypass = p.getByRole('button', { name: /Bypass, matched/ })
@@ -383,8 +387,8 @@ const SHOTS = [
     const gain = p.locator('[data-param="eq.4.gain"]')
     const value = await gain.getAttribute('aria-valuenow')
     await p.getByRole('button', { name: 'Next goal' }).click()
-    await replacement(p, 'Goal applied')
-    await p.getByRole('button', { name: 'Undo replacement' }).click()
+    await replacement(p, 'Goal: Tech House – Subby and Heavy')
+    await p.locator('.analysis-status').getByRole('button', { name: /^Undo / }).click()
     await p.getByText('EDITED', { exact: true }).waitFor()
     assert.equal(await gain.getAttribute('aria-valuenow'), value)
     assert.equal(await p.getByRole('button', { name: 'Redo' }).isEnabled(), true)
@@ -395,7 +399,7 @@ const SHOTS = [
     await p.getByRole('button', { name: 'CANCEL' }).click()
     await p.getByRole('button', { name: 'ANALYZE AGAIN' }).waitFor()
     await p.getByText('EDITED', { exact: true }).waitFor()
-    assert.equal(await p.getByRole('button', { name: 'Undo replacement' }).count(), 0)
+    assert.equal(await p.locator('.analysis-status').getByRole('button', { name: /^Undo / }).count(), 0)
   } },
   { name: '64-limit-matched', query: 'analysis=ready&tab=limit&compare=1&t=4', size: min, act: checkRail },
   { name: '65-stereo-matched', query: 'analysis=ready&tab=stereo&compare=1&t=4', size: { width: 680, height: 1000 }, act: async p => {
@@ -404,17 +408,16 @@ const SHOTS = [
   } },
   { name: '66-replace-a', query: 'analysis=ready&t=4', size: min, act: async p => {
     await p.getByRole('radio', { name: 'B', exact: true }).click()
-    await p.getByRole('button', { name: 'Copy B into A' }).click()
-    await p.getByRole('button', { name: 'REPLACE A' }).waitFor()
-    assert.equal(await p.locator(':focus').textContent(), 'CANCEL')
+    await editEQ(p)
+    await copySlot(p, 'B')
   } },
   { name: '67-browse-goals', query: 'analysis=ready&t=4', size: min, act: async p => {
     await editEQ(p)
     await p.getByRole('button', { name: 'Next goal' }).click()
-    await replacement(p, 'Goal applied')
+    await replacement(p, 'Goal: Tech House – Subby and Heavy')
     await p.getByRole('button', { name: 'Previous goal' }).click()
-    await p.getByRole('button', { name: /Warm and Deep/ }).waitFor()
-    assert.equal(await p.getByRole('button', { name: 'Undo replacement' }).count(), 0)
+    await p.locator('#goal-button').filter({ hasText: 'Warm and Deep' }).waitFor()
+    assert.equal(await p.locator('.analysis-status').getByRole('button', { name: /^Undo / }).count(), 0)
   } },
   { name: '68-hear-error', query: 'analysis=ready&compare=reject&t=4', act: async p => {
     await p.getByRole('button', { name: 'HEAR MATCHED MIX' }).click()
@@ -428,6 +431,233 @@ const SHOTS = [
     await checkMonitor(p, false)
   } },
 ]
+
+// Every new reading and interaction at the three shipping window sizes.
+const ready = 'analysis=ready&t=4'
+const fitButton = p => p.getByRole('button', { name: /^Show changes from the last fit/ })
+const inlineUndo = p => p.locator('.analysis-status').getByRole('button', { name: 'Undo A/B copy' })
+const slotB = p => p.getByRole('radio', { name: 'B', exact: true })
+const presence = p => p.getByRole('tabpanel').getByText(/DYNAMIC 4.2 kHz/)
+// The table itself is the scrollport, including when a long fit is open during a resize.
+async function checkFitTable(p, scroll = false) {
+  const table = p.getByRole('table', { name: 'Settings before and after' })
+  await table.waitFor()
+  const bounds = await table.evaluate(async (el, scroll) => {
+    const panel = el.closest('[role="dialog"]')
+    const anchor = document.querySelector('[aria-controls="fit-details"]')
+    const header = el.querySelector('thead')
+    const start = header.getBoundingClientRect().top
+    if (scroll) el.scrollTop = el.scrollHeight
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    return {
+      below: panel.getBoundingClientRect().top - anchor.getBoundingClientRect().bottom,
+      room: innerHeight - panel.getBoundingClientRect().bottom,
+      spill: el.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom,
+      xOverflow: el.scrollWidth - el.clientWidth,
+      headerShift: header.getBoundingClientRect().top - start,
+      lastRow: el.querySelector('tbody:last-child tr:last-child').getBoundingClientRect().bottom - el.getBoundingClientRect().bottom,
+      scrolled: el.scrollTop,
+    }
+  }, scroll)
+  assert.ok(bounds.below >= 3 && bounds.below <= 5 && bounds.room >= 7, JSON.stringify(bounds))
+  assert.ok(bounds.spill <= 0 && bounds.xOverflow <= 1, JSON.stringify(bounds))
+  if (scroll) {
+    if (p.viewportSize().height <= 800) assert.ok(bounds.scrolled > 0, 'A dense fit scrolls inside the table')
+    assert.ok(Math.abs(bounds.headerShift) < 1 && bounds.lastRow <= 1, JSON.stringify(bounds))
+  }
+}
+
+async function checkHit(p, direction) {
+  const hit = p.getByRole('img', { name: /Last hit before and after PUNCH/ })
+  await hit.waitFor()
+  await p.waitForFunction(direction => {
+    const curves = document.querySelectorAll('#stage-editor svg[role="img"] polyline')
+    if (curves.length !== 2) return false
+    const peak = el => Math.min(...Array.from(el.points, pt => pt.y))
+    return Math.sign(peak(curves[0]) - peak(curves[1])) === direction
+  }, direction)
+  assert.equal(await hit.locator('polygon').evaluate(el => el.points.length), 300)
+  for (const curve of await hit.locator('polyline').all()) {
+    const y = await curve.evaluate(el => Array.from(el.points, pt => pt.y))
+    assert.equal(y.length, 150)
+    assert.ok(y.slice(0, 10).some(v => v < y[0] - 10), 'The attack rises')
+    assert.ok(y.slice(35).every((v, i) => v >= y[i + 34] - 0.5), 'A kick decays without half-cycle ripples')
+  }
+  assert.ok((await p.locator('#readout-punch svg').boundingBox()).width >= 52)
+  assert.equal(await p.getByText('EXAMPLE', { exact: true }).count(), 0)
+}
+
+const scenarios = [
+  ['fit-summary', ready, async p => {
+    const row = fitButton(p)
+    await row.filter({ hasText: 'EQ 80 Hz 0→+2.1 dB · PUNCH 0→+20 · LIMIT GAIN +10.3 dB' }).waitFor()
+    assert.ok(await row.locator('span').last().evaluate(el => el.scrollWidth <= el.clientWidth))
+  }],
+  ['fit-detail', ready, async p => {
+    await fitButton(p).press('Enter')
+    const panel = p.getByRole('dialog', { name: 'Last fit changes' })
+    await checkFitTable(p)
+    assert.deepEqual(await panel.locator('[scope="rowgroup"]').allTextContents(), ['EQ', 'PUNCH', 'GLUE', 'STEREO', 'LIMIT'])
+    const shelf = panel.locator('tr').filter({ hasText: 'Band 2 · low shelf' })
+    assert.deepEqual(await shelf.locator('td').allTextContents(), ['100 Hz 0.0 dB', '80 Hz +2.1 dB'])
+    const glue = panel.locator('tr').filter({ hasText: 'Compression' })
+    assert.deepEqual(await glue.locator('td').allTextContents(), ['LIGHT 0%', 'DYNAMIC 36%'])
+    await panel.getByText('BEFORE', { exact: true }).waitFor()
+    await panel.getByText('AFTER', { exact: true }).waitFor()
+    await p.keyboard.press('Escape')
+    await panel.waitFor({ state: 'hidden' })
+    assert.equal(await fitButton(p).evaluate(el => el === document.activeElement), true)
+    await fitButton(p).press('Enter')
+    await panel.waitFor()
+  }],
+  ['fit-goal', ready, async p => {
+    await editEQ(p)
+    await p.getByRole('button', { name: 'Next goal' }).click()
+    await replacement(p, 'Goal: Tech House – Subby and Heavy')
+    await fitButton(p).click()
+    await p.getByRole('dialog').filter({ hasText: /^Goal applied/ }).waitFor()
+  }],
+  ['fit-reference', ready, async p => {
+    await openGoalPanel(p)
+    await p.getByRole('button', { name: /load a reference track/i }).click()
+    await fitButton(p).click()
+    await p.getByRole('dialog').filter({ hasText: /^Reference loaded/ }).waitFor()
+  }],
+  ['fit-reapply', ready, async p => {
+    await editEQ(p)
+    await p.getByRole('button', { name: 'REAPPLY', exact: true }).click()
+    await replacement(p, 'Reapply: House – Warm and Deep')
+    await fitButton(p).click()
+    await p.getByRole('dialog').filter({ hasText: /^Goal reapplied/ }).waitFor()
+  }],
+  ['copy-empty', ready, p => copySlot(p)],
+  ['copy-identical', ready, async p => {
+    await slotB(p).click()
+    await copySlot(p, 'B', true)
+  }],
+  ['copy-overwrite', ready, async p => {
+    await slotB(p).click()
+    await editEQ(p)
+    await copySlot(p, 'B')
+  }],
+  ['copy-restored', ready, async p => {
+    await slotB(p).click()
+    await editEQ(p)
+    await p.getByRole('radio', { name: 'A', exact: true }).click()
+    await copySlot(p)
+    await inlineUndo(p).click()
+    await slotB(p).click()
+    await p.getByText('EDITED', { exact: true }).waitFor()
+    await p.getByRole('button', { name: 'Redo A/B copy' }).waitFor()
+  }],
+  ...['Undo', 'Redo'].map(verb => [`history-${verb.toLowerCase()}`, ready, async p => {
+    await editEQ(p)
+    if (verb === 'Redo') await p.getByRole('button', { name: 'Undo EQ band 4 gain' }).click()
+    const label = `${verb} EQ band 4 gain`
+    await p.locator('header').getByRole('button', { name: label, exact: true }).hover()
+    await p.getByRole('tooltip').filter({ hasText: label }).waitFor()
+  }]),
+  ...['unreadable', 'tooShort', 'unsupported'].map(error => [`reference-${error}`, `${ready}&reference=${error}`, async p => {
+    await openGoalPanel(p)
+    await p.getByRole('button', { name: /load a reference track/i }).click()
+    await p.getByRole('button', { name: 'Retry loading a reference' }).waitFor()
+    await p.locator('#goal-notice').filter({ hasText: { unreadable: /Unreadable/, tooShort: /too short/, unsupported: /Unsupported/ }[error] }).waitFor()
+  }]),
+  ['punch-example', `${ready}&tab=punch&hit=none`, p => p.getByText('EXAMPLE', { exact: true }).waitFor()],
+  ['punch-hit', `${ready}&tab=punch`, p => checkHit(p, 1)],
+  ['punch-held', `${ready}&tab=punch&standalone=1`, async p => {
+    await p.getByRole('button', { name: 'Stop the demo loop' }).click()
+    await p.getByText('LAST HIT · 150 ms', { exact: true }).waitFor()
+    await checkHit(p, 1)
+  }],
+  ['presence-live', `${ready}&presence=armed`, async p => {
+    await presence(p).filter({ hasText: /−0.8 dB/ }).waitFor()
+  }],
+  ['presence-paused', `${ready}&presence=armed`, async p => {
+    await p.getByRole('button', { name: 'Enable LIMIT' }).click()
+    await presence(p).filter({ hasText: /PAUSED/ }).waitFor()
+  }],
+  ['presence-idle', `${ready}&presence=armed&playing=0`, p => presence(p).filter({ hasText: /0.0 dB/ }).waitFor()],
+  ['peak-room', `${ready}&tab=limit`, async p => {
+    await p.getByText('PEAK ROOM', { exact: true }).locator('..').getByText('6.5 dB', { exact: true }).waitFor()
+  }],
+  ['peak-room-louder', `${ready}&tab=limit`, async p => {
+    await p.getByRole('radio', { name: '-6 LUFS', exact: true }).click()
+    await p.locator('[data-param="limit.ceiling"]').press('Home')
+    await p.getByText('PEAK ROOM', { exact: true }).locator('..').getByText('3.0 dB', { exact: true }).waitFor()
+  }],
+  ['fit-no-changes', ready, async p => {
+    await editEQ(p)
+    await p.getByRole('button', { name: 'Lock EQ', exact: true }).click()
+    await p.getByRole('button', { name: 'REAPPLY', exact: true }).click()
+    await fitButton(p).filter({ hasText: 'No settings changed · LIMIT GAIN +10.3 dB' }).click()
+    await p.getByRole('dialog').getByText('No settings changed.', { exact: true }).waitFor()
+  }],
+  ['fit-before-analysis', 't=4', async p => {
+    await p.getByRole('button', { name: 'Next goal' }).click()
+    await fitButton(p).filter({ hasText: 'PUNCH +15 → +45 · GLUE 36% → 30% · DRIVE 35% → 25%' }).waitFor()
+    await fitButton(p).click()
+    await p.getByRole('dialog').filter({ hasText: /^Goal applied/ }).waitFor()
+    assert.equal(await p.getByRole('dialog').getByText(/LIMIT GAIN/).count(), 0)
+  }],
+  ['presence-no-amount', `${ready}&presence=armed`, async p => {
+    await p.locator('[data-param="eq.mix"]').press('Home')
+    await presence(p).filter({ hasText: /PAUSED/ }).waitFor()
+  }],
+  ['presence-eq-off', `${ready}&presence=armed`, async p => {
+    await p.getByRole('button', { name: 'Enable EQ' }).click()
+    await presence(p).filter({ hasText: /PAUSED/ }).waitFor()
+  }],
+  ['slot-different', ready, async p => {
+    await slotB(p).click()
+    await editEQ(p)
+    await p.getByRole('radio', { name: 'A', exact: true }).hover()
+    await p.getByRole('tooltip').filter({ hasText: /Different settings/ }).waitFor()
+  }],
+  ['fit-scroll', ready, async p => {
+    // Change all seven Qs and each stage via the actual controls to force a long fit.
+    const param = id => p.locator(`[data-param="${id}"]`)
+    const stage = name => p.getByRole('tab', { name, exact: true }).click()
+    for (let i = 1; i <= 7; i++) {
+      await p.getByRole('radio', { name: String(i), exact: true }).click()
+      await param(`eq.${i}.q`).press('PageUp')
+    }
+    await param('eq.mix').press('Home')
+    await stage('PUNCH')
+    await param('punch.amount').press('Home')
+    await stage('GLUE')
+    await param('glue.amount').press('Home')
+    await stage('STEREO')
+    for (let i = 1; i <= 4; i++) await param(`stereo.${i}`).press('End')
+    await stage('LIMIT')
+    await param('limit.drive').press('End')
+    await param('limit.ceiling').press('Home')
+    await param('limit.tp').click()
+    await p.getByRole('radio', { name: '-14 LUFS', exact: true }).click()
+    await p.getByRole('button', { name: 'REAPPLY', exact: true }).click()
+    await fitButton(p).click()
+    await p.locator('#fit-details').getByText('Loudness goal').waitFor()
+    if (p.viewportSize().width === max.width) {
+      // Cross the two-column breakpoint with the popover open.
+      for (const size of [min, { width: 1040, height: 720 }, max]) {
+        await p.setViewportSize(size)
+        await checkFitTable(p)
+      }
+    }
+    await checkFitTable(p, true)
+  }],
+  ['punch-cut', `${ready}&tab=punch`, async p => {
+    for (let i = 0; i < 6; i++) await p.locator('[data-param="punch.amount"]').press('PageDown')
+    await checkHit(p, -1)
+  }],
+  ['punch-unity', `${ready}&tab=punch`, async p => {
+    await p.locator('[data-param="punch.amount"]').dblclick()
+    await checkHit(p, 0)
+  }],
+]
+for (const [i, [name, query, act]] of scenarios.entries())
+  for (const [suffix, size] of [['min', min], ['default', undefined], ['max', max]])
+    SHOTS.push({ name: `${70 + i}-${name}-${suffix}`, query, size, act })
 
 // --webkit: the same shots in WebKit, the engine of the plug-in's WKWebView on macOS, into shots/webkit/.
 const WEBKIT = process.argv.includes('--webkit')
@@ -447,12 +677,17 @@ for (const shot of SHOTS) {
   await page.evaluate(() => document.fonts.ready)
   await page.waitForTimeout(shot.history ? 6400 : 500)
   if (shot.act) await shot.act(page)
+  const summary = fitButton(page)
+  if (await summary.count())
+    assert.ok(await summary.locator('span').last().evaluate(el => el.scrollWidth <= el.clientWidth), 'LAST FIT must fit on one line')
+  if (await page.locator('#fit-details table').count()) await checkFitTable(page)
   // Nothing may stick out of the window.
   const overflow = await page.evaluate(() => {
     const w = document.documentElement.clientWidth, h = document.documentElement.clientHeight
     return [...document.querySelectorAll('body *')].filter((el) => {
       const r = el.getBoundingClientRect()
-      return r.width > 0 && (r.right > w + 1 || r.bottom > h + 1) && !el.closest('[role="listbox"]')
+      const below = r.bottom > h + 1 && !el.closest('#fit-details tbody')
+      return r.width > 0 && (r.right > w + 1 || below) && !el.closest('[role="listbox"]')
     }).map((el) => `${el.tagName.toLowerCase()} "${(el.textContent ?? '').trim().slice(0, 24)}" right ${Math.round(el.getBoundingClientRect().right)} bottom ${Math.round(el.getBoundingClientRect().bottom)}`)
   })
   const defects = await page.evaluate(() => {

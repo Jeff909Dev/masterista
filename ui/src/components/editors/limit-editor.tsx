@@ -1,5 +1,6 @@
 import { LOUDNESS_TARGETS, type EngineState } from "@shared/contract";
 import { useRef } from "react";
+import { peakRoomDb } from "../../domain/checks";
 import { level, signed } from "../../domain/format";
 import { useEngine, useFeed } from "../../state/use-engine";
 import { useParam } from "../../state/use-param";
@@ -83,11 +84,13 @@ export function LimitEditor({ state }: { state: EngineState }) {
               <Toggle on={tp.value >= 0.5} onChange={(v) => tp.set(v ? 1 : 0)} label="TRUE PEAK" height={28} title="Limit the peaks between samples too, as a DAC or an encoder will see them" param="limit.tp" />
             </div>
           </div>
-          <MasterReadings status={status} />
+          <MasterReadings status={status} room={peakRoomDb(state, ceiling.value)} />
           <p className="m-0 text-[12px] leading-[16px] text-[var(--muted)]">
+            A louder goal leaves less room for hits to stand out.
+            <br />
             {!enabled ? "Switch LIMIT on to hear these settings."
-              : status === "MISSED" ? "The captured master missed the goal. Try a different loudness target above."
-              : "ANALYZE sets gain for the loudest 3 seconds. DRIVE rounds peaks before limiting."}
+              : status === "MISSED" ? "Goal missed. Try a lower loudness target above."
+              : "ANALYZE sets gain. DRIVE rounds peaks."}
           </p>
         </div>
         <GrHistory kind="limit" enabled={enabled} max={8} label="REDUCTION" />
@@ -97,7 +100,7 @@ export function LimitEditor({ state }: { state: EngineState }) {
 }
 
 /** What the limiter is doing for the goal, now. */
-function MasterReadings({ status }: { status: string }) {
+function MasterReadings({ status, room }: { status: string; room: number }) {
   const { meters } = useEngine();
   const loudest = useRef<HTMLSpanElement>(null);
   const peak = useRef<HTMLSpanElement>(null);
@@ -105,11 +108,11 @@ function MasterReadings({ status }: { status: string }) {
     if (loudest.current) loudest.current.textContent = level(m.output.maxShortTerm);
     if (peak.current) peak.current.textContent = level(m.output.truePeak, 1, -95);
   });
-  const cell = "flex flex-col gap-0.5 px-2 whitespace-nowrap leading-[16px]";
-  const label = "font-mono text-[10px] tracking-[0.14em] text-[var(--muted)]";
+  const cell = "flex flex-col gap-0.5 px-1 whitespace-nowrap leading-[16px]";
+  const label = "font-mono text-[10px] tracking-[0.1em] text-[var(--muted)]";
   const value = "font-mono text-[13px] font-semibold tabular-nums text-[var(--foreground)]";
   return (
-    <div className="grid shrink-0 grid-cols-3 rounded-[var(--stp-radius-sm)] px-1 py-1.5" style={{ background: "var(--display)", boxShadow: "var(--stp-relief-down)" }}>
+    <div className="grid shrink-0 grid-cols-4 rounded-[var(--stp-radius-sm)] px-1 py-1.5" style={{ background: "var(--display)", boxShadow: "var(--stp-relief-down)" }}>
       <div className={cell} title="Loudest 3 seconds at the output since the last reset">
         <span className={label}>OUT MAX</span>
         <span className={value}>
@@ -121,6 +124,10 @@ function MasterReadings({ status }: { status: string }) {
         <span className={value}>
           <span ref={peak}>{"\u2014"}</span> <span className="text-[10px] font-normal text-[var(--muted)]">dBTP</span>
         </span>
+      </div>
+      <div className={cell} title="Ceiling minus loudness goal. This is the most the peaks can rise above the goal.">
+        <span className={label}>PEAK ROOM</span>
+        <span className={value}>{room.toFixed(1)} <span className="text-[10px] font-normal text-[var(--muted)]">dB</span></span>
       </div>
       <div className={cell} title="Whether the captured master reached the loudness goal">
         <span className={label}>GOAL</span>

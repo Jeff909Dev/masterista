@@ -263,3 +263,140 @@ TEST ("assistant: only a bright, loud fit arms the presence bell and EQ lock pre
     NEAR (suggest (a, goal, bright.settings, keep).presenceRatio, bright.settings.presenceRatio, 1e-9);
     NEAR (suggest (a, goal, bright.settings, {}).presenceRatio, 0, 1e-9);
 }
+
+TEST ("assistant: club width and PUNCH respond to an upper bass surplus with limited headroom")
+{
+    SectionAnalysis a;
+    a.spectrum.valid = true;
+    a.psr = 13;
+    a.side = { -30, -12, 1, 0 };
+    auto goal = *library().find ("house/balanced");
+    CHECK (goal.usesClubCurve && ! library().find ("streaming/balanced")->usesClubCurve);
+    a.tone = goal.tone;
+    const auto fit = [&] (Locks locks = {}) { return suggest (a, goal, ChainSettings {}, locks); };
+    NEAR (fit().sideDb[2], -4.5, 0.001);
+    NEAR (fit().sideDb[3], -3, 0.001);
+    NEAR (fit().punch, 0.28, 0.001);
+    for (size_t t = 7; t <= 10; ++t)
+        a.tone[t] += 5;
+    NEAR (fit().punch, 0.43, 0.001);
+    Locks keep;
+    keep.eq = true;
+    NEAR (fit (keep).punch, 0.28, 0.001);
+    keep.eq = false;
+    keep.limit = true;
+    NEAR (fit (keep).punch, 0.10, 0.001);
+    a.psr = 9;
+    NEAR (fit().punch, 0.30, 0.001);
+    a.psr = 13;
+    goal.usesClubCurve = false;
+    NEAR (fit().punch, 0.28, 0.001);
+    NEAR (fit().sideDb[2], -3, 0.001);
+    goal.usesClubCurve = true;
+    for (size_t t = 4; t <= 6; ++t)
+        a.tone[t] += 5;
+    NEAR (fit().punch, 0.28, 0.001);
+}
+
+TEST ("assistant: club fit separates a 2 kHz hole from excess presence and air")
+{
+    auto input = test::pink (0.25, 4, 48000, 577);
+    const Section section { std::move (input.left), std::move (input.right), 48000 };
+    const auto a = analyseSection (section);
+    auto goal = *library().find ("house/balanced");
+    auto s = lab::isolated (0.5);
+    s.drive = 0.45;
+    s.ceilingDb = goal.ceiling;
+    s.gainDb = solveGain (section, s, -7).gainDb;
+    goal.tone = masterTone (section, s);
+    goal.tone[20] += 10;
+    goal.tone[21] += 5;
+    for (size_t t = 22; t < kThirds; ++t)
+        goal.tone[t] -= t >= 28 ? 5 : 2;
+    goal.tone = normalised (goal.tone);
+    const auto club = tailor (section, a, goal, s, -7, true);
+    goal.usesClubCurve = false;
+    const auto control = tailor (section, a, goal, s, -7, true);
+    CHECK (club.solution.reached && control.solution.reached);
+    NEAR (10 * std::log10 (club.settings.presenceRatio / control.settings.presenceRatio), -1, 0.01);
+    NEAR (club.settings.bands.back().freq, 8000, 1);
+    NEAR (club.settings.bands.back().gain, -4, 0.01);
+    const auto before = masterTone (section, control.settings);
+    const auto after = masterTone (section, club.settings);
+    CHECK (after[20] - before[20] > 0.5);
+    CHECK (after[21] - before[21] > 0.8);
+    CHECK (after[24] - before[24] < -0.8);
+    CHECK (after[28] - before[28] < -1);
+    const auto locked = tailor (section, a, goal, club.settings, -8, false);
+    NEAR (locked.settings.presenceRatio, club.settings.presenceRatio, 1e-9);
+    NEAR (locked.settings.bands[2].freq, 2200, 1);
+}
+
+TEST ("assistant: club fit preserves the shoulders of a 158 Hz cut and focuses a broad presence cut")
+{
+    auto input = test::pink (0.25, 4, 48000, 301);
+    const Section section { std::move (input.left), std::move (input.right), 48000 };
+    const auto a = analyseSection (section);
+    auto goal = *library().find ("tech-house/dynamic-open");
+    auto s = lab::isolated (0.5);
+    s.drive = 0.45;
+    s.ceilingDb = goal.ceiling;
+    s.punchOn = true;
+    s.punch = 0.4;
+    goal.tone = a.tone;
+    for (size_t t = 0; t <= 10; ++t)
+        goal.tone[t] -= t == 9 ? 9 : t >= 7 ? 5 : 2;
+    for (size_t t = 20; t <= 27; ++t)
+        goal.tone[t] -= t == 23 ? 6 : 3;
+    goal.tone = normalised (goal.tone);
+    for (double target : { -8., -6. })
+    {
+        const auto fit = tailor (section, a, goal, s, target, true);
+        CHECK (fit.solution.reached);
+        const auto& bass = fit.settings.bands[3];
+        const auto& presence = fit.settings.bands[4];
+        NEAR (bass.freq, 158, 1);
+        NEAR (bass.q, target == -8 ? 3 : 2, 0.01);
+        NEAR (bass.gain, -3.3, 0.1);
+        NEAR (presence.freq, 4300, 1);
+        NEAR (presence.q, 1.35, 0.01);
+        CHECK (presence.gain < -2.5);
+        NEAR (fit.settings.presenceRatio, 0.44, 0.01);
+    }
+}
+
+TEST ("assistant: club low mids follow a dip without lifting its balanced upper neighbour")
+{
+    auto input = test::pink (0.25, 4, 48000, 540);
+    const Section section { std::move (input.left), std::move (input.right), 48000 };
+    const auto a = analyseSection (section);
+    auto s = lab::isolated (0.5);
+    s.drive = 0.45;
+    s.ceilingDb = -0.5;
+    s.gainDb = solveGain (section, s, -8).gainDb;
+    const auto flat = masterTone (section, s);
+    for (bool broad : { true, false })
+    {
+        auto goal = *library().find ("house/balanced");
+        goal.tone = flat;
+        goal.tone[13] += 4;
+        goal.tone[broad ? 14 : 17] += 6;
+        goal.tone[broad ? 15 : 16] += 4;
+        goal.tone = normalised (goal.tone);
+        const auto fit = tailor (section, a, goal, s, -8, true);
+        goal.usesClubCurve = false;
+        const auto control = tailor (section, a, goal, s, -8, true);
+        CHECK (fit.solution.reached && control.solution.reached);
+        if (broad)
+        {
+            NEAR (fit.settings.bands[2].freq, 501, 1);
+            NEAR (fit.settings.bands[2].gain - control.settings.bands[2].gain, 0.3, 0.01);
+        }
+        else
+        {
+            NEAR (control.settings.bands[3].freq, 1000, 1);
+            NEAR (fit.settings.bands[3].freq, 794, 1);
+            NEAR (fit.settings.bands[3].gain, control.settings.bands[3].gain, 0.01);
+        }
+    }
+}

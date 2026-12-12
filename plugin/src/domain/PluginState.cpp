@@ -17,6 +17,63 @@ namespace
     /** A raw APVTS value as written: 0.7200000286 reads 0.72. */
     double plain (const std::atomic<float>* value) { return std::round ((double) value->load() * 1e5) / 1e5; }
 
+    std::string editLabel (const std::string& id)
+    {
+        if (id.starts_with ("eq.") && id.find ('.', 3) != std::string::npos)
+        {
+            const auto field = id.substr (id.rfind ('.') + 1);
+            return "EQ band " + id.substr (3, 1) + " " + (field == "freq" ? "frequency" : field == "q" ? "Q" : field);
+        }
+        const auto* spec = findParam (id);
+        return spec ? spec->name : id;
+    }
+
+    std::string goalLabel (const Preset& preset, bool reapply)
+    {
+        std::string name = preset.name;
+        for (const auto& family : library().families)
+            if (family.id == preset.family)
+                name = family.name + " \xe2\x80\x93 " + name;
+        return (reapply ? "Reapply: " : "Goal: ") + name;
+    }
+
+    juce::ValueTree fitTree (const LastFit& fit)
+    {
+        juce::ValueTree tree ("FIT", { { "action", juce::String (fit.action) } });
+        if (fit.gainDb)
+            tree.setProperty ("gainDb", *fit.gainDb, nullptr);
+        for (const auto& [id, value] : fit.context)
+            tree.appendChild (juce::ValueTree ("CONTEXT", { { "id", juce::String (id) }, { "value", value } }), nullptr);
+        for (const auto& c : fit.changes)
+            tree.appendChild (juce::ValueTree ("CHANGE", { { "id", juce::String (c.id) }, { "before", c.before },
+                                                           { "after", c.after }, { "hz", c.hz } }), nullptr);
+        return tree;
+    }
+
+    std::optional<LastFit> readFit (const juce::ValueTree& tree)
+    {
+        if (! tree.isValid())
+            return std::nullopt;
+        LastFit fit;
+        fit.action = tree["action"].toString().toStdString();
+        if (fit.action != "analysis" && fit.action != "goal" && fit.action != "reapply" && fit.action != "reference")
+            return std::nullopt;
+        if (tree.hasProperty ("gainDb") && std::isfinite ((double) tree["gainDb"]))
+            fit.gainDb = (double) tree["gainDb"];
+        for (const auto& row : tree)
+        {
+            const auto id = row["id"].toString().toStdString();
+            if (row.hasType ("CONTEXT") && findParam (id) && std::isfinite ((double) row["value"]))
+                fit.context.emplace_back (id, (double) row["value"]);
+            if (! row.hasType ("CHANGE"))
+                continue;
+            FitChange c { id, row["before"], row["after"], row["hz"] };
+            if (findParam (c.id) && c.id != "bypass" && std::isfinite (c.before) && std::isfinite (c.after) && std::isfinite (c.hz))
+                fit.changes.push_back (c);
+        }
+        return fit;
+    }
+
     juce::var analysisToVar (const SectionAnalysis& a)
     {
         auto* o = new juce::DynamicObject();
@@ -122,45 +179,153 @@ const Preset* PluginState::findPreset (const std::string& id) const
     return library().find (id);
 }
 
-juce::ValueTree PluginState::snapshot() const
+PluginState::Snapshot PluginState::snapshot()
 {
-    auto tree = const_cast<juce::AudioProcessorValueTreeState&> (apvts).copyState();
+    auto tree = apvts.copyState();
     const std::scoped_lock guard (lock);
-    tree.setProperty ("glueRef", glueRef.load(), nullptr);
-    tree.setProperty ("presenceRatio", presenceRatio.load(), nullptr);
-    tree.setProperty ("preset", juce::String (presetId), nullptr);
-    tree.setProperty ("presetModified", presetModified.load(), nullptr);
-    return tree;
+    return { tree, presetId, presetModified.load(), glueRef.load(), presenceRatio.load(), lastFit, solved,
+             captureId, solveMode == SolveMode::fit, solveMode == SolveMode::match || solveDueMs > 0 };
 }
 
-void PluginState::restoreSnapshot (const juce::ValueTree& tree)
+void PluginState::restoreSnapshot (const Snapshot& saved)
 {
-    auto copy = tree.createCopy();
-    const double ref = copy.getProperty ("glueRef", glueRef.load());
-    const double ratio = copy.getProperty ("presenceRatio", 0.0);
-    const auto id = copy.getProperty ("preset", juce::String (presetId)).toString().toStdString();
-    const bool modified = copy.getProperty ("presetModified", false);
-    for (const auto* key : { "glueRef", "presenceRatio", "preset", "presetModified" })
-        copy.removeProperty (key, nullptr);
+    invalidateSolve();
     applying = true;
-    apvts.replaceState (copy);
+    apvts.replaceState (saved.params.createCopy());
     applying = false;
-    glueRef = ref;
-    presenceRatio = ratio;
+    glueRef = saved.glueRef;
+    presenceRatio = saved.presenceRatio;
     {
         const std::scoped_lock guard (lock);
-        presetId = id;
+        presetId = saved.presetId;
+        lastFit = saved.fit;
+        solved = saved.captureId == captureId ? saved.solution : std::nullopt;
+        louderDb = solved && analysis ? solved->achieved - analysis->maxShortTerm : std::numeric_limits<double>::quiet_NaN();
     }
-    presetModified = modified;
+    presetModified = saved.modified;
+    if (saved.fitting)
+        startSolve (SolveMode::fit);
+    else if (saved.matching)
+        startSolve();
+    else if (analysis && (! solved || std::abs (solved->gainDb - plain (params.gain)) > 1e-4))
+        startSolve (SolveMode::measure);
     bump();
 }
 
-void PluginState::remember()
+PluginState::Values PluginState::values() const
 {
-    past.push_back (snapshot());
+    Values result;
+    for (const auto& spec : paramSpecs())
+        result.emplace_back (spec.id, plain (apvts.getRawParameterValue (spec.id)));
+    return result;
+}
+
+// Diff only the two synchronous writes. Edits and automation between them are not assistant moves.
+// A refined band replaces the first estimate, retaining its original starting value.
+void PluginState::recordFit (const Values& before, const std::string& action, bool gainSolved)
+{
+    const auto after = values();
+    const std::scoped_lock guard (lock);
+    if (! gainSolved)
+    {
+        lastFit = LastFit { action, {}, {}, {} };
+        // A frequency-only move still needs the original gain, as does a GLUE mode change
+        // with an unchanged amount. Later manual moves must never rewrite those pairs.
+        for (const auto& [id, value] : before)
+            if ((id.starts_with ("eq.") && id.ends_with (".gain")) || id == "glue.mode" || id == "glue.amount")
+                lastFit->context.emplace_back (id, value);
+    }
+    auto& rows = lastFit->changes;
+    for (size_t i = 0; i < after.size(); ++i)
+    {
+        const auto& [id, value] = after[i];
+        if (value == before[i].second || id == "bypass")
+            continue;
+        auto found = std::find_if (rows.begin(), rows.end(), [&] (const auto& row) { return row.id == id; });
+        if (found == rows.end())
+            rows.push_back ({ id, before[i].second, value });
+        else if (found->before == value)
+            rows.erase (found);
+        else
+            found->after = value;
+    }
+    for (auto& row : rows)
+        if (row.id.starts_with ("eq.") && row.id.find ('.', 3) != std::string::npos)
+            row.hz = plain (apvts.getRawParameterValue (row.id.substr (0, row.id.rfind ('.')) + ".freq"));
+    if (gainSolved)
+        lastFit->gainDb = plain (params.gain);
+}
+
+void PluginState::invalidateSolve()
+{
+    ++solveGeneration;
+    solveDueMs = -1;
+    solveMode.reset();
+}
+
+void PluginState::cancelJobs()
+{
+    invalidateSolve();
+    capture.disarm();
+    // Discard the old workers without ticking a capture or applying a late reference.
+    referenceJob = {};
+    analysisJob = {};
+    solveJob = {};
+}
+
+SlotInfo PluginState::otherSlot (const Values& active) const
+{
+    const auto& other = slots[slotB ? 0 : 1];
+    if (! other.params.isValid())
+        return {};
+    bool differs = other.presetId != presetId || other.glueRef != glueRef.load() || other.presenceRatio != presenceRatio.load();
+    for (const auto& [id, value] : active)
+    {
+        if (differs)
+            break;
+        const auto child = other.params.getChildWithProperty ("id", juce::String (id));
+        differs = ! child.isValid() || std::round ((double) child["value"] * 1e5) / 1e5 != value;
+    }
+    return { true, differs, other.presetId };
+}
+
+void PluginState::remember (std::string label, bool copy)
+{
+    past.push_back ({ copy ? slots[slotB ? 0 : 1] : snapshot(), copy ? ! slotB : slotB, copy, std::move (label) });
     if (past.size() > 64)
         past.erase (past.begin());
     future.clear();
+}
+
+// Only the affected slot travels. A copy can be undone after selecting its destination.
+// Undoing the first copy into an empty slot returns to the source if necessary.
+void PluginState::travel (std::vector<Step>& from, std::vector<Step>& to)
+{
+    if (from.empty())
+        return;
+    auto step = std::move (from.back());
+    from.pop_back();
+    auto& target = slots[step.targetB ? 1 : 0];
+    const bool active = slotB == step.targetB;
+    to.push_back ({ active ? snapshot() : target, step.targetB, step.copy, std::move (step.label) });
+    if (! active && step.copy)
+        target = step.saved;
+    else if (! step.saved.params.isValid())
+    {
+        target = {};
+        slotB = ! slotB;
+        restoreSnapshot (slots[slotB ? 1 : 0]);
+    }
+    else
+    {
+        if (! active)
+        {
+            slots[slotB ? 1 : 0] = snapshot();
+            slotB = step.targetB;
+        }
+        restoreSnapshot (step.saved);
+    }
+    bump();
 }
 
 PluginState::PluginState (juce::AudioProcessor& processor, bool isStandalone)
@@ -178,8 +343,7 @@ PluginState::PluginState (juce::AudioProcessor& processor, bool isStandalone)
 PluginState::~PluginState()
 {
     stopTimer();
-    cancel = true;
-    finishJobs();
+    cancelJobs();
     for (const auto& spec : paramSpecs())
         apvts.removeParameterListener (spec.id, this);
 }
@@ -219,8 +383,10 @@ void PluginState::writeSettings (const ChainSettings& s, const Locks& keep)
     applying = false;
 }
 
-void PluginState::loadPreset (const Preset& preset)
+void PluginState::loadPreset (const Preset& preset, const std::string& action)
 {
+    invalidateSolve();
+    const auto before = values();
     Locks keep;
     {
         const std::scoped_lock guard (lock);
@@ -237,16 +403,15 @@ void PluginState::loadPreset (const Preset& preset)
         applying = false;
     }
     presetModified = false;
-    if (section != nullptr)
-        startSolve (true);
+    if (! action.empty())
+        recordFit (before, action, false);
+    startSolve (SolveMode::fit);
     bump();
 }
 
 void PluginState::startAnalysis()
 {
-    cancel = true;
-    finishJobs();
-    cancel = false;
+    cancelJobs();
     capture.arm();
     phase = 1;
     armedAtMs = lastOfferedMs = lastHeardMs = nowMs();
@@ -255,20 +420,17 @@ void PluginState::startAnalysis()
     bump();
 }
 
-void PluginState::startSolve (bool refine)
+void PluginState::startSolve (SolveMode mode)
 {
     if (section == nullptr)
         return;
+    // Only the latest request can land. An older worker finishing starts the queued request.
+    solveMode = mode;
+    const auto generation = ++solveGeneration;
     if (solveJob.valid())
-    {
-        // One solve at a time; the newest settings get solved when this one lands.
-        resolvePending = true;
-        refinePending = refinePending || refine;
         return;
-    }
     const auto settings = current();
     const double target = kLoudnessTargets[(size_t) std::clamp ((int) std::lround (params.target->load()), 0, (int) kLoudnessTargets.size() - 1)];
-    const auto generation = ++solveGeneration;
     std::string id;
     bool eqLocked = false;
     {
@@ -280,9 +442,14 @@ void PluginState::startSolve (bool refine)
     std::optional<Preset> goal;
     if (const auto* p = findPreset (id))
         goal = *p;
-    const bool refineEq = refine && ! eqLocked && goal.has_value() && analysis.has_value();
-    solveJob = std::async (std::launch::async, [sec = section, settings, target, generation, refineEq, goal, a = analysis]
+    const bool refineEq = mode == SolveMode::fit && ! eqLocked && goal.has_value() && analysis.has_value();
+    solveJob = std::async (std::launch::async, [sec = section, settings, target, generation, mode, refineEq, goal, a = analysis]
     {
+        if (mode == SolveMode::measure)
+        {
+            const auto achieved = masterLoudness (*sec, settings);
+            return SolveJob { { settings.gainDb, achieved, std::abs (achieved - target) <= 0.1 }, std::nullopt, generation };
+        }
         if (refineEq)
         {
             const auto t = tailor (*sec, *a, *goal, settings, target, true);
@@ -291,6 +458,22 @@ void PluginState::startSolve (bool refine)
         return SolveJob { solveGain (*sec, settings, target), std::nullopt, generation };
     });
     bump();
+}
+
+PluginState::ReferenceJob PluginState::readReference (const juce::File& file)
+{
+    if (auto goal = referenceGoal (file))
+        return { std::move (goal) };
+
+    // The analysis API reports one failure. Only on that path, check the header on this worker.
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    if (formats.findFormatForFileExtension (file.getFileExtension()) == nullptr)
+        return { {}, ReferenceError::unsupported };
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    if (reader && reader->sampleRate > 0 && (double) reader->lengthInSamples < reader->sampleRate * 6)
+        return { {}, ReferenceError::tooShort };
+    return { {}, ReferenceError::unreadable };
 }
 
 void PluginState::finishJobs()
@@ -339,6 +522,8 @@ void PluginState::tick()
     if (analysisJob.valid() && analysisJob.wait_for (std::chrono::seconds (0)) == std::future_status::ready)
     {
         auto job = analysisJob.get();
+        remember ("Analysis");
+        ++captureId;
         {
             const std::scoped_lock guard (lock);
             analysis = job.analysis;
@@ -350,8 +535,7 @@ void PluginState::tick()
             id = presetId;
         }
         const auto* preset = findPreset (id);
-        remember();
-        loadPreset (preset != nullptr ? *preset : library().presets.front());   // starts the solve
+        loadPreset (preset != nullptr ? *preset : library().presets.front(), "analysis");   // starts the solve
         resetMeters = true;   // the master's readings start with the master
         bump();
     }
@@ -359,12 +543,14 @@ void PluginState::tick()
     if (solveJob.valid() && solveJob.wait_for (std::chrono::seconds (0)) == std::future_status::ready)
     {
         const auto job = solveJob.get();
-        if (job.generation == solveGeneration && ! cancel)
+        if (job.generation == solveGeneration && solveMode)
         {
             {
                 const std::scoped_lock guard (lock);
                 solved = job.solution;
             }
+            const bool fitting = solveMode == SolveMode::fit;
+            const auto before = fitting ? values() : Values {};
             applying = true;
             if (job.bands)
             {
@@ -374,37 +560,35 @@ void PluginState::tick()
                 for (const auto& [id, value] : paramValues (s, true, false, false, false, false))
                     setParam (id, value);
             }
-            setParam ("limit.gain", job.solution.gainDb);
+            if (solveMode != SolveMode::measure)
+                setParam ("limit.gain", job.solution.gainDb);
             applying = false;
+            if (fitting)
+                recordFit (before, {}, true);
+            solveMode.reset();
             if (analysis)
                 louderDb = job.solution.achieved - analysis->maxShortTerm;
         }
-        if (phase == 2 && ! resolvePending)
+        if (solveMode)
+            startSolve (*solveMode);
+        else if (phase == 2 && ! analysisJob.valid())
             phase = 3;
-        if (resolvePending)
-        {
-            resolvePending = false;
-            const bool refine = refinePending;
-            refinePending = false;
-            startSolve (refine);
-        }
         bump();
     }
 
     if (referenceJob.valid() && referenceJob.wait_for (std::chrono::seconds (0)) == std::future_status::ready)
     {
-        if (auto goal = referenceJob.get())
+        auto job = referenceJob.get();
+        referenceError = job.error;
+        if (job.goal)
         {
             {
                 const std::scoped_lock guard (lock);
-                reference = std::move (goal);
+                reference = std::move (job.goal);
             }
-            notice.clear();
-            remember();
-            loadPreset (*findPreset (kReferenceId));
+            remember ("Reference loaded");
+            loadPreset (*findPreset (kReferenceId), "reference");
         }
-        else
-            notice = "That file could not be read as a song (WAV, AIFF, FLAC or MP3, 6 s or longer)";
         bump();
     }
 
@@ -431,7 +615,9 @@ std::optional<std::string> PluginState::apply (const Command& command)
         if (! std::isfinite (set->value))
             return "Not a number for " + set->id;
         if (gestures.count (set->id) == 0)
-            remember();
+            remember (editLabel (set->id));
+        if (set->id != "bypass")
+            invalidateSolve();
         setParam (set->id, set->value);
         if (gestures.count (set->id) == 0)
             scheduleSolve (set->id);
@@ -443,8 +629,9 @@ std::optional<std::string> PluginState::apply (const Command& command)
             return "Unknown parameter " + g->id;
         if (g->begin && gestures.insert (g->id).second)
         {
-            remember();
+            remember (editLabel (g->id));
             param->beginChangeGesture();
+            bump();
         }
         else if (! g->begin && gestures.erase (g->id) != 0)
         {
@@ -468,8 +655,9 @@ std::optional<std::string> PluginState::apply (const Command& command)
         const auto* preset = findPreset (load->id);
         if (preset == nullptr)
             return "Unknown preset " + load->id;
-        remember();
-        loadPreset (*preset);
+        const bool reapply = preset->id == presetId;
+        remember (goalLabel (*preset, reapply));
+        loadPreset (*preset, reapply ? "reapply" : "goal");
     }
     else if (const auto* l = std::get_if<cmd::LockSet> (&command))
     {
@@ -488,46 +676,22 @@ std::optional<std::string> PluginState::apply (const Command& command)
     {
         if (sel->b != slotB)
         {
-            auto here = apvts.copyState();
-            here.setProperty ("glueRef", glueRef.load(), nullptr);
-            here.setProperty ("presenceRatio", presenceRatio.load(), nullptr);
-            here.setProperty ("preset", juce::String (presetId), nullptr);
-            slots[slotB ? 1 : 0] = here;
-            auto& there = slots[sel->b ? 1 : 0];
-            if (there.isValid())
-            {
-                applying = true;
-                const double ref = there.getProperty ("glueRef", glueRef.load());
-                const auto id = there.getProperty ("preset", juce::String (presetId)).toString().toStdString();
-                auto copy = there.createCopy();
-                copy.removeProperty ("glueRef", nullptr);
-                copy.removeProperty ("presenceRatio", nullptr);
-                copy.removeProperty ("preset", nullptr);
-                apvts.replaceState (copy);
-                glueRef = ref;
-                presenceRatio = (double) there.getProperty ("presenceRatio", 0.0);
-                {
-                    const std::scoped_lock guard (lock);
-                    presetId = id;
-                }
-                applying = false;
-            }
-            {
-                const std::scoped_lock guard (lock);
-                slotB = sel->b;
-            }
-            if (section != nullptr)
-                startSolve();
+            slots[slotB ? 1 : 0] = snapshot();
+            const auto& there = slots[sel->b ? 1 : 0];
+            if (there.params.isValid())
+                restoreSnapshot (there);
+            slotB = sel->b;
             bump();
         }
     }
     else if (std::holds_alternative<cmd::SlotCopy> (command))
     {
-        auto here = apvts.copyState();
-        here.setProperty ("glueRef", glueRef.load(), nullptr);
-        here.setProperty ("presenceRatio", presenceRatio.load(), nullptr);
-        here.setProperty ("preset", juce::String (presetId), nullptr);
-        slots[slotB ? 0 : 1] = here;
+        const auto other = otherSlot (values());
+        if (! other.hasSettings || other.differs)
+        {
+            remember ("A/B copy", true);
+            slots[slotB ? 0 : 1] = snapshot();
+        }
         bump();
     }
     else if (const auto* c = std::get_if<cmd::CompareSet> (&command))
@@ -543,34 +707,22 @@ std::optional<std::string> PluginState::apply (const Command& command)
     else if (const auto* r = std::get_if<cmd::ReferenceFile> (&command))
     {
         const juce::File file { juce::String (r->path) };
-        if (! file.existsAsFile())
-            return "No such file: " + r->path;
         if (referenceJob.valid())
             return std::string ("A reference track is still being read");
-        notice.clear();
-        referenceJob = std::async (std::launch::async, [file] { return referenceGoal (file); });
+        if (! file.existsAsFile())
+        {
+            referenceError = ReferenceError::unreadable;
+            bump();
+            return "No such file: " + r->path;
+        }
+        referenceError = ReferenceError::none;
+        referenceJob = std::async (std::launch::async, [file] { return readReference (file); });
         bump();
     }
     else if (std::holds_alternative<cmd::HistoryUndo> (command))
-    {
-        if (! past.empty())
-        {
-            future.push_back (snapshot());
-            const auto back = past.back();
-            past.pop_back();
-            restoreSnapshot (back);
-        }
-    }
+        travel (past, future);
     else if (std::holds_alternative<cmd::HistoryRedo> (command))
-    {
-        if (! future.empty())
-        {
-            past.push_back (snapshot());
-            const auto back = future.back();
-            future.pop_back();
-            restoreSnapshot (back);
-        }
-    }
+        travel (future, past);
     // ui.ready, meters.reset and reference.choose are the editor's and the processor's.
     return std::nullopt;
 }
@@ -578,18 +730,39 @@ std::optional<std::string> PluginState::apply (const Command& command)
 View PluginState::view() const
 {
     View v;
-    for (const auto& spec : paramSpecs())
-        v.params.emplace_back (spec.id, plain (apvts.getRawParameterValue (spec.id)));
+    v.params = values();
     {
         const std::scoped_lock guard (lock);
         v.presetId = presetId;
+        v.lastFit = lastFit;
         v.locks = locks;
         v.slotB = slotB;
     }
+    v.slots[slotB ? 1 : 0] = { true, false, v.presetId };
+    v.slots[slotB ? 0 : 1] = otherSlot (v.params);
     v.presetModified = presetModified.load();
     v.canUndo = ! past.empty();
     v.canRedo = ! future.empty();
-    v.notice = referenceJob.valid() ? std::string() : notice;
+    if (v.canUndo)
+        v.undoLabel = past.back().label;
+    if (v.canRedo)
+        v.redoLabel = future.back().label;
+    switch (referenceError)
+    {
+        case ReferenceError::none: break;
+        case ReferenceError::unreadable:
+            v.noticeCode = "reference.unreadable";
+            v.notice = "Unreadable reference. Try WAV, AIFF, FLAC or MP3, at least 6 s.";
+            break;
+        case ReferenceError::tooShort:
+            v.noticeCode = "reference.tooShort";
+            v.notice = "Reference too short. Choose at least 6 s of music.";
+            break;
+        case ReferenceError::unsupported:
+            v.noticeCode = "reference.unsupported";
+            v.notice = "Unsupported format. Choose WAV, AIFF, FLAC or MP3.";
+            break;
+    }
     {
         const std::scoped_lock guard (lock);
         if (reference)
@@ -598,7 +771,7 @@ View PluginState::view() const
     v.smart = smart;
     v.phase = phase;
     // A solve after an edit runs quietly beside the result; the one that tailors a goal is TAILORING.
-    v.matching = phase == 3 && solveJob.valid();
+    v.matching = phase == 3 && solveMode.has_value();
     if (phase == 1)
     {
         v.progress = std::min (1.0, capture.secondsHeard() / kAnalysisSeconds);
@@ -635,6 +808,7 @@ View PluginState::view() const
     // change of it alone sends no new state.
     v.compareGainDb = std::isfinite (louderDb.load()) ? louderDb.load() : compareGainDb.load();
     v.glueRef = glueRef.load();
+    v.presenceArmed = presenceRatio.load() > 0;
     v.sampleRate = sampleRate.load();
     v.latencyMs = latencySamples.load() * 1000.0 / std::max (1.0, v.sampleRate);
     v.standalone = standalone;
@@ -658,6 +832,8 @@ juce::MemoryBlock PluginState::save()
     // The analysis (not its audio) comes back with the session, so its readings and smart presets stay.
     // Under the lock: a host saves from any thread while the timer may be landing a new analysis.
     const std::scoped_lock guard (lock);
+    if (lastFit)
+        state.appendChild (fitTree (*lastFit), nullptr);
     if (reference)
     {
         auto* o = new juce::DynamicObject();
@@ -696,6 +872,9 @@ bool PluginState::restore (const void* data, int size)
     if (xml == nullptr || ! xml->hasTagName (kStateType))
         return false;
     auto state = juce::ValueTree::fromXml (*xml);
+    const auto fit = state.getChildWithName ("FIT");
+    if (fit.isValid())
+        state.removeChild (fit, nullptr);
     const auto preset = state.getProperty ("preset", kDefaultPreset).toString().toStdString();
     const bool modified = state.getProperty ("presetModified", false);
     const auto lockText = state.getProperty ("locks").toString();
@@ -712,9 +891,7 @@ bool PluginState::restore (const void* data, int size)
         if (const juce::String id (spec.id); ! state.getChildWithProperty ("id", id).isValid())
             state.appendChild (juce::ValueTree ("PARAM", { { "id", id }, { "value", spec.def } }), nullptr);
 
-    cancel = true;
-    finishJobs();
-    cancel = false;
+    cancelJobs();
     applying = true;
     apvts.replaceState (state);
     applying = false;
@@ -744,6 +921,13 @@ bool PluginState::restore (const void* data, int size)
     {
         const std::scoped_lock guard (lock);
         reference = restoredReference;
+        referenceError = ReferenceError::none;
+        lastFit = readFit (fit);
+        past.clear();
+        future.clear();
+        slots = {};
+        slotB = false;
+        louderDb = std::numeric_limits<double>::quiet_NaN();
         const bool known = library().find (preset) != nullptr || (preset == kReferenceId && reference.has_value());
         presetId = known ? preset : kDefaultPreset;
         locks = { lockText.containsChar ('e'), lockText.containsChar ('p'), lockText.containsChar ('g'), lockText.containsChar ('s'), lockText.containsChar ('l') };

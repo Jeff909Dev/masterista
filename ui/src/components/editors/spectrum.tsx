@@ -4,6 +4,7 @@ import { curveAt, freqOfX, referenceLevel, xOfFreq } from "../../domain/eq";
 import { freq, signed } from "../../domain/format";
 import { useEngine, useFeed } from "../../state/use-engine";
 import { useCanvas } from "../canvas";
+import { Presence } from "./presence";
 
 /** The display's vertical range either side of its centre, in dB (EQ gain and spectrum alike). */
 const RANGE_DB = 15;
@@ -67,7 +68,10 @@ function Legend({ state, enabled }: { state: EngineState; enabled?: boolean }) {
     <div
       className="flex h-6 items-center gap-3 px-3 font-mono text-[10px] tracking-[0.1em] text-[var(--muted)]"
     >
-      <span className="mr-auto">{enabled === undefined ? "TONAL BALANCE" : enabled ? "EQ GAIN · dB" : "EQ OFF"}</span>
+      <span className="mr-auto flex items-center gap-4">
+        <span>{enabled === undefined ? "TONAL BALANCE" : enabled ? "EQ GAIN · dB" : "EQ OFF"}</span>
+        {enabled !== undefined && state.presenceArmed && <Presence state={state} />}
+      </span>
       {item(state.compare ? MIX.line : MASTER.line, source, "Output spectrum, live and averaged")}
       {item("var(--mst-in)", state.compare ? "INPUT" : "MIX", "Your mix as it comes in, averaged")}
       {item("#3d4658", "GOAL", "The goal's tonal range: where a master of this kind sits", "band")}

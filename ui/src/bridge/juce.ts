@@ -1,4 +1,4 @@
-import { EVENT_HOVER, EVENT_METERS, EVENT_SPECTRUM, EVENT_STATE, NATIVE_COMMAND, type Command, type CommandResult, type HostHover } from "@shared/contract";
+import { MODULES, EVENT_HOVER, EVENT_METERS, EVENT_SPECTRUM, EVENT_STATE, NATIVE_COMMAND, type Command, type CommandResult, type HostHover } from "@shared/contract";
 import type { Engine, EngineEventMap, EngineEventName, Unsubscribe } from "./types";
 
 /**
@@ -31,6 +31,24 @@ export function parseCommandResult(raw: unknown): CommandResult {
 
 const isLoudness = (l: unknown) => isRecord(l) && ["momentary", "shortTerm", "integrated", "truePeak", "maxShortTerm"].every((k) => isNumber(l[k]));
 
+const isOptionalString = (v: unknown) => v === null || typeof v === "string";
+const isSlot = (v: unknown) => isRecord(v) && typeof v.hasSettings === "boolean" && typeof v.differs === "boolean" && isOptionalString(v.presetId);
+const isFit = (v: unknown) => {
+  if (v === null) return true;
+  if (!isRecord(v) || typeof v.action !== "string" || !["analysis", "goal", "reapply", "reference"].includes(v.action) ||
+    (v.gainDb !== null && !isNumber(v.gainDb))) return false;
+  if (v.context !== undefined && (!isRecord(v.context) || Array.isArray(v.context) || !Object.values(v.context).every(isNumber))) return false;
+  const changes = v.changes;
+  return isRecord(changes) && MODULES.every(module => {
+    const rows = changes[module];
+    return Array.isArray(rows) && rows.every(row => isRecord(row) && typeof row.id === "string" &&
+      row.id.startsWith(`${module}.`) && isNumber(row.before) && isNumber(row.after) && (row.hz === undefined || isNumber(row.hz)));
+  });
+};
+
+const isHit = (v: unknown) => v === null || (isRecord(v) && isNumber(v.sequence) && isNumber(v.ms) &&
+  v.ms > 0 && isNumbers(v.inputDb, 150) && isNumbers(v.outputDb, 150));
+
 /** Event payload guards: drop what cannot be drawn instead of crashing the view. */
 export const EVENT_GUARDS: { [E in EngineEventName]: (p: unknown) => p is EngineEventMap[E] } = {
   state: (p): p is EngineEventMap["state"] =>
@@ -44,9 +62,13 @@ export const EVENT_GUARDS: { [E in EngineEventName]: (p: unknown) => p is Engine
     typeof p.analysis.phase === "string" &&
     isRecord(p.target) &&
     isNumbers(p.target.tone, 31) &&
-    isRecord(p.locks),
+    isRecord(p.locks) && isFit(p.lastFit) &&
+    isRecord(p.slots) && isSlot(p.slots.a) && isSlot(p.slots.b) &&
+    isRecord(p.history) && isOptionalString(p.history.undoLabel) && isOptionalString(p.history.redoLabel) &&
+    typeof p.presenceArmed === "boolean" && isOptionalString(p.noticeCode),
   meters: (p): p is EngineEventMap["meters"] =>
-    isRecord(p) && isLoudness(p.input) && isLoudness(p.output) && isRecord(p.gr) && isNumber(p.correlation) && isNumbers(p.side, 4) && isRecord(p.peaks),
+    isRecord(p) && isLoudness(p.input) && isLoudness(p.output) && isRecord(p.gr) && isNumber(p.correlation) && isNumbers(p.side, 4) && isRecord(p.peaks) &&
+    isHit(p.punchHit) && isNumber(p.presenceDb),
   spectrum: (p): p is EngineEventMap["spectrum"] =>
     isRecord(p) && isNumbers(p.output, 61) && isNumbers(p.outputAvg, 61) && isNumbers(p.inputAvg, 61) && isNumbers(p.scope),
 };

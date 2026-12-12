@@ -13,6 +13,7 @@
 
 #include "SoundLab.h"
 
+#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -31,7 +32,6 @@ namespace
         juce::AudioBuffer<float> out (2, n);
         std::vector<float> l (block), r (block);
         ChainMeters m;
-        int written = 0;
         for (int i = 0; i < n + latency; i += block)
         {
             const int k = std::min (block, n + latency - i);
@@ -47,7 +47,6 @@ namespace
                 {
                     out.setSample (0, at, l[(size_t) j]);
                     out.setSample (1, at, r[(size_t) j]);
-                    ++written;
                 }
         }
         return out;
@@ -235,7 +234,8 @@ int runMasterCli (int argc, char** argv)
         const auto before = insideGoal (analyseSpectrum (song->audio.getReadPointer (0), song->audio.getReadPointer (1), song->audio.getNumSamples(), song->rate), *preset);
         const auto after = insideGoal (analyseSpectrum (out.getReadPointer (0), out.getReadPointer (1), out.getNumSamples(), song->rate), *preset);
         std::cout << file.getFileName() << ": balance inside the goal " << fixed (before, 0) << "% -> " << fixed (after, 0) << "%, " << fixed (m.maxShortTerm) << " LUFS ST max, " << fixed (m.integrated) << " integrated, "
-                  << fixed (m.truePeak) << " dBTP, capture " << fixed (solved.achieved, 3) << " LUFS ST\n";
+                  << fixed (m.truePeak) << " dBTP, capture " << fixed (solved.achieved, 3) << " LUFS ST, presence ratio "
+                  << fixed (s.presenceRatio, 4) << "\n";
         leeme << index << ". " << familyName << " – " << preset->name << "  (" << file.getFileName() << ")\n"
               << "   Objetivo " << fixed (target, 0) << " LUFS · techo " << fixed (s.ceilingDb) << " dBTP · ganancia resuelta "
               << fixed (s.gainDb) << " dB · " << (solved.reached ? "objetivo alcanzado" : "no llega al objetivo") << "\n"
@@ -371,10 +371,17 @@ namespace
         const double crest = toDb (peak) - lab::powerDb (0.5 * (lab::meanSquare (l, n) + lab::meanSquare (r, n)));
         const auto colour = bassColour (*input, *output);
         const auto kick = kickContrast (*input, *output);
-        std::cout << "goal\tST_max\tI\tdBTP\tPSR\tcrest\tinside_pct\tLF_delta_dB\tLF_frames\tkick_dB\thits\n"
+        const auto balance = normalised (tone.total);
+        double error = 0;
+        for (size_t t = 20; t <= 24; ++t)
+            error += std::abs (balance[t] - preset->tone[t]) / 5;
+        std::cout << "goal\tST_max\tI\tdBTP\tPSR\tcrest\tinside_pct\tLF_delta_dB\tLF_frames\tkick_dB\thits"
+                     "\tMAE_2_6k\tedge_4_5k\thats_6_10k\n"
                   << goal << '\t' << m.maxShortTerm << '\t' << m.integrated << '\t' << m.truePeak << '\t'
                   << m.truePeak - m.maxShortTerm << '\t' << crest << '\t' << insideGoal (tone, *preset)
-                  << '\t' << colour.changeDb << '\t' << colour.frames << '\t' << kick.db << '\t' << kick.hits << '\n';
+                  << '\t' << colour.changeDb << '\t' << colour.frames << '\t' << kick.db << '\t' << kick.hits
+                  << '\t' << error << '\t' << (balance[23] + balance[24]) / 2
+                  << '\t' << (balance[25] + balance[26] + balance[27]) / 3 << '\n';
         return 0;
     }
 }
@@ -387,6 +394,38 @@ int runMeasureCli (int argc, char** argv)
     const std::string mode = argc > 2 ? argv[2] : "probes";
     if (mode == "song" && argc == 6)
         return measureSong (argv[3], argv[4], argv[5]);
+    if (mode == "survey" && argc > 3)
+    {
+        // Keep individual anonymous observations. A median of two thirds is
+        // generally different from the median of their per-record mean.
+        std::cout << "file\tspan\tseconds\tST_max\tPSR\tside_low\tside_low_mid\tside_high_mid\tside_high";
+        for (int t = 0; t < kThirds; ++t)
+            std::cout << '\t' << std::lround (thirdCentre (t));
+        std::cout << '\n';
+        for (int i = 3; i < argc; ++i)
+        {
+            const auto song = readSong (juce::File::getCurrentWorkingDirectory().getChildFile (argv[i]));
+            if (! song || song->audio.getNumSamples() < 12 * song->rate)
+                return 2;
+            const auto print = [i] (const char* span, const SectionAnalysis& a)
+            {
+                std::cout << i - 2 << '\t' << span << '\t' << a.seconds << '\t' << a.maxShortTerm << '\t' << a.psr;
+                for (double side : a.side)
+                    std::cout << '\t' << side;
+                for (double third : a.tone)
+                    std::cout << '\t' << third;
+                std::cout << '\n';
+            };
+            print ("capture", analyseSection (loudestSection (*song)));
+            const auto& x = song->audio;
+            Section whole;
+            whole.sampleRate = song->rate;
+            whole.left.assign (x.getReadPointer (0), x.getReadPointer (0) + x.getNumSamples());
+            whole.right.assign (x.getReadPointer (1), x.getReadPointer (1) + x.getNumSamples());
+            print ("whole", analyseSection (whole));
+        }
+        return 0;
+    }
     if (mode == "thirds" && argc > 3)
     {
         std::cout << "file\tHz\tdB_vs_1k\tdB_vs_mids\n";
@@ -410,12 +449,19 @@ int runMeasureCli (int argc, char** argv)
         std::cout << "realtime_factor\t" << lab::realtimeFactor() << '\n';
         return 0;
     }
-    if ((mode != "probes" && mode != "presence") || argc > 3)
+    if ((mode != "probes" && mode != "presence") || argc > (mode == "presence" ? 4 : 3))
     {
-        std::cerr << "usage: --measure [probes | presence | cpu | thirds <files...> | song <mix> <master> <goal>]\n";
+        std::cerr << "usage: --measure [probes | presence [ratio] | cpu | thirds <files...> | survey <files...> | song <mix> <master> <goal>]\n";
         return 2;
     }
-    const double ratio = mode == "presence" ? 0.58 : 0;
+    double ratio = mode == "presence" ? 0.58 : 0;
+    if (argc == 4)
+    {
+        char* end = nullptr;
+        ratio = std::strtod (argv[3], &end);
+        if (*end != '\0' || ! std::isfinite (ratio) || ratio <= 0)
+            return 2;
+    }
     if (ratio > 0)
     {
         std::cout << "ratio\tbass_peak\tcarrier_peak\tgain_4200\tsidebands_dBc\tGR\n";

@@ -1,3 +1,166 @@
+# Round 3 · 12 December 2026
+
+**Start with Mix B Open at 2:03.4 and Mix A House at 3:38.1.** At equal maximum short-term loudness, B Open gains 0.272 dB of body after the kick and 0.079 dB of kick contrast. In the A House passage the 4–5 kHz band falls 0.746 dB and the hats fall 0.195 dB. A Loud recovers four of the 24 thirds inside the goal. The six club masters still run bright, especially Mix A. No audio was played. The listening cues below come from measurements.
+
+## What stayed
+
+All changes are in the offline assistant for presets using the calibrated club curve at −8 LUFS or louder. The two Streaming controls reproduce R2 byte for byte. The DSP, metering, loudness targets, curves, normalisation, tolerances and host parameters are unchanged.
+
+- **Presence.** Keep R2's arming test on the first rendered capture, a mean excess over 1.5 dB at 3.16, 3.98 and 5.01 kHz with EQ and LIMIT active. At 32 kHz and up, refine existing bands when both upper thirds are high. Fade the correction in from 0.75 to 1.25 dB mean excess. On Mix B a broad cut becomes a 4.3 kHz bell at Q 1.35. On Mix A both 2 and 2.5 kHz are low. Move their existing boost to 2.2 kHz, capped at +3 dB, and focus a nearby cut at 4.5 kHz where available. With a deep dip, lower the detector margin by up to 1 dB to account for the rise in its reference. Open / House / Loud ratios are 0.4658 / 0.4542 / 0.4625 on A and 0.5865 / 0.5718 / 0.5822 on B. Solve gain again with the bell armed.
+- **Air and width.** On A, excess in the 6.3 and 7.9 kHz thirds continues through 12.6 and 15.8 kHz. Move the existing shelf from 6 to about 8 kHz, varying the slope with the presence cut. The median whole-song 12.6 / 15.8 kHz levels across A's club renders move from −0.99 / −6.33 to −1.84 / −7.57 dB. B was already closer at −4.86 / −9.74 and ends at −4.94 / −10.01. Allow up to 4.5 dB of narrowing in the 600 Hz–3 kHz band. A's median capture side minus mid moves from −1.94 to −3.10 dB against −7.38 in the larger survey. B moves from −6.81 to −6.80. Keep the low-band mono policy and the other width limits.
+- **Low mids.** The 398–631 Hz region was low, particularly on A's loud passages. When 398 Hz is low and a nearby fitted boost still misses a broad dip, add up to 0.3 dB. When the upper neighbour is already balanced, move the boost down by up to one third. This changes 501 Hz on A and moves 1 kHz to 794 Hz on B. Against the same build with just this step omitted, whole-song 398–631 Hz gains 0.14–0.15 dB on A and 0.27–0.33 dB on B. Against R2 the six-render mean moves from −0.57 to −0.47 dB. A House and A Loud still lose 0.04 and 0.02 dB in that comparison.
+- **Bass and PUNCH.** Concentrate a cut where the shelf and bell overlap, and compensate for predicted limiting with PUNCH. This applies to B. The detailed test and trade-offs are below.
+
+## Reference check
+
+The [survey and ranges](research.md#club-cross-check-12-december-2026) cover 261 distinct records including the 34 from R2, with a second selection of 160 closer in genre. The original 39 survive as a calibrated curve. The project has no file list for those 39 and 29 came from the smaller collection. Adding the two historic counts would double-count records.
+
+| Whole songs, median (minimum to maximum), dB | 4–5 kHz | 6.3–10 kHz | 158 Hz vs 1 kHz |
+|---|---:|---:|---:|
+| All 34 from R2 | −2.16 (−6.39 to 4.37) | −1.77 (−11.10 to 5.84) | 4.50 (−2.28 to 12.83) |
+| Broader selection, 261 | −1.41 (−10.66 to 4.37) | −0.83 (−11.10 to 6.55) | 5.72 (−8.66 to 18.37) |
+| Closer genres, 160 | −1.20 (−10.66 to 4.37) | −0.45 (−10.25 to 6.55) | 5.81 (−3.28 to 18.37) |
+| Club renders, R2 | 0.72 (−0.13 to 2.06) | 1.28 (0.55 to 1.93) | 6.60 (6.08 to 7.44) |
+| Club renders, R3 | −0.05 (−0.79 to 1.43) | 1.04 (0.48 to 1.48) | 6.51 (5.83 to 7.28) |
+
+Average thirds in dB within each record before taking medians. Levels use that record's 251 Hz–3.98 kHz mean unless marked otherwise. The middle half of the 261 at 4–5 kHz spans −2.93 to 0.00 dB. On the loudest 12 s the survey medians are −1.55 and −1.54 dB. The six club captures move from a median +0.47 to −0.27 dB. The 28 specifically tagged tech house records give −0.94 over whole songs. The stored club target is −0.93 after normalisation. The spread favours a conditional correction over a change to every preset.
+
+## R2 → R3 on the full songs
+
+R2 is the frozen Round 2 executable. Its six club WAVs reproduced the earlier files byte for byte. Open is Tech House · Dynamic and Open (−8 LUFS), House is House · Balanced (−7), Loud is Tech House · Loud and Tight (−6) and Streaming is Streaming · Balanced (−10). The ceilings are −0.5 dBTP for club and −1 for Streaming. Dry 12 s captures start at 2:07.0 on A and 2:03.4 on B. The largest R3 solve error there is 0.046 LU on A House. A later or earlier passage can have a higher maximum.
+
+| Mix and goal | Max ST, LUFS | I, LUFS | 8× TP, dBTP | PSR, dB |
+|---|---:|---:|---:|---:|
+| A Open | −7.803 → −7.817 | −10.014 → −10.037 | −0.539 → −0.544 | 7.254 → 7.267 |
+| A House | −6.771 → −6.827 | −8.615 → −8.709 | −0.539 → −0.541 | 6.223 → 6.279 |
+| A Loud | −5.800 → −5.805 | −7.847 → −7.865 | −0.539 → −0.538 | 5.252 → 5.256 |
+| A Streaming | −9.908 → −9.908 | −12.445 → −12.445 | −1.053 → −1.053 | 8.859 → 8.859 |
+| B Open | −7.929 → −7.915 | −9.706 → −9.636 | −0.550 → −0.550 | 7.380 → 7.365 |
+| B House | −7.024 → −7.030 | −8.378 → −8.359 | −0.550 → −0.550 | 6.474 → 6.480 |
+| B Loud | −6.008 → −6.013 | −7.422 → −7.410 | −0.548 → −0.545 | 5.459 → 5.464 |
+| B Streaming | −9.779 → −9.779 | −12.041 → −12.041 | −1.050 → −1.050 | 8.729 → 8.729 |
+
+Full-length 44.1 kHz stereo 24-bit renders before listening trims. ST is the loudest three seconds, I is gated integrated loudness. Independent TP uses FFmpeg float reconstruction at 352.8 kHz with filter_size=128. The highest R3 value is −0.538271 dBTP. PSR uses the product peak meter.
+
+| Mix and goal | Crest, dB | Kick, dB | LF change, dB | Inside, % |
+|---|---:|---:|---:|---:|
+| A Open | 11.161 → 11.185 | 9.003 → 9.131 | 0.338 → 0.402 | 79.2 → 87.5 |
+| A House | 9.641 → 9.708 | 7.876 → 7.965 | 0.913 → 0.900 | 79.2 → 87.5 |
+| A Loud | 8.900 → 8.920 | 7.276 → 7.280 | 1.184 → 1.117 | 75.0 → 91.7 |
+| A Streaming | 12.960 → 12.960 | 8.108 → 8.108 | 2.336 → 2.336 | 62.5 → 62.5 |
+| B Open | 11.359 → 11.301 | 8.297 → 8.376 | −1.153 → −0.588 | 87.5 → 87.5 |
+| B House | 9.984 → 9.973 | 7.477 → 7.624 | −0.156 → 0.147 | 87.5 → 91.7 |
+| B Loud | 9.075 → 9.061 | 6.410 → 6.515 | 0.166 → 0.242 | 87.5 → 91.7 |
+| B Streaming | 13.196 → 13.196 | 9.934 → 9.934 | 0.217 → 0.217 | 75.0 → 75.0 |
+
+Crest is sample peak over stereo RMS. Kick is the median of peak over body RMS, 0–30 vs 50–120 ms, at 519 / 405 onsets found in the dry mixes. LF measures the change in H2 + H3 relative to the fundamental on 702 / 499 dry frames. EQ also affects it. Inside counts 24 thirds after five-third smoothing. Mean club coverage goes from 82.64% to 89.58%.
+
+**A Loud goes from 18 to 22 inside.** The 2 kHz third rises from −7.02 to −5.75 dB while 5 kHz drops from +2.27 to +1.71. Restoring lower mids and adjusting width also changes the balance against which bass is scored. The smoothed errors at 158 and 251 Hz fall from +2.052 / +2.040 to +1.678 / +1.755 dB with the same ±2 dB tolerance. The 316 Hz and 6.31 kHz thirds also come back inside. The two remaining misses are 50 Hz (−7.34 dB) and 5.01 kHz (+2.09 dB). Kick is effectively tied at +0.004 dB.
+
+## Edge, hats and attack
+
+The 2–6 kHz error is the mean absolute deviation from the goal at the five third centres from 1,995 to 5,012 Hz. It falls on all six, averaging 2.128 → 1.699 dB. Mean 4–5 kHz level goes from +0.902 to +0.233 dB. The first three columns use the usual midrange reference. The Δ columns compare summed power in the same frequency bands at matched maximum ST, in dB. This separates a change in the reference from a change in the hats themselves.
+
+| Mix and goal | 2–6 kHz error | 4–5 kHz | Hats | Δ 4–5 kHz | Δ hats |
+|---|---:|---:|---:|---:|---:|
+| A Open | 3.285 → 2.614 | 2.061 → 1.429 | 1.925 → 1.481 | −0.264 | −0.070 |
+| A House | 2.774 → 1.972 | 0.976 → 0.132 | 1.510 → 1.099 | −0.559 | −0.074 |
+| A Loud | 3.138 → 2.494 | 1.892 → 1.330 | 1.706 → 1.386 | −0.254 | −0.011 |
+| A Streaming | 3.398 → 3.398 | 0.625 → 0.625 | 1.051 → 1.051 | 0.000 | 0.000 |
+| B Open | 1.281 → 1.047 | 0.462 → −0.223 | 1.044 → 0.978 | −0.563 | +0.046 |
+| B House | 1.139 → 1.050 | −0.132 → −0.791 | 0.552 → 0.481 | −0.541 | +0.040 |
+| B Loud | 1.152 → 1.017 | 0.153 → −0.479 | 0.692 → 0.666 | −0.525 | +0.072 |
+| B Streaming | 2.409 → 2.409 | −0.136 → −0.136 | −0.707 → −0.707 | 0.000 | 0.000 |
+
+For each bright column, select the strongest 5% of R2 windows separately in that band and sum both renders over those same windows. Use 16,384-sample periodic Hann windows, half overlap and fractional bin edges. Click and body are median per-hit RMS changes at matched ST, measured with causal third-order Butterworth band-pass designs. Click covers 1.8–5.6 kHz in the first 30 ms, body covers 70–282 Hz at 50–120 ms. All entries are R3 minus R2 in dB.
+
+| Mix and goal | Δ bright 4–5 kHz | Δ bright hats | Δ click | Δ body |
+|---|---:|---:|---:|---:|
+| A Open | −0.276 | −0.037 | +0.002 | −0.025 |
+| A House | −0.591 | −0.025 | −0.063 | −0.023 |
+| A Loud | −0.285 | +0.014 | +0.040 | −0.028 |
+| A Streaming | 0.000 | 0.000 | 0.000 | 0.000 |
+| B Open | −0.502 | +0.110 | −0.074 | +0.272 |
+| B House | −0.497 | +0.099 | −0.024 | +0.119 |
+| B Loud | −0.498 | +0.100 | −0.018 | +0.067 |
+| B Streaming | 0.000 | 0.000 | 0.000 | 0.000 |
+
+The broadband click measure hides a shift in the first 30 ms. Across the six renders the 1.8–3.5 kHz component gains 0.110–0.522 dB while 3.5–5.6 kHz loses 0.253–0.586 dB. These band measurements include other instruments that coincide with the kick. They cannot establish that the timbre is equally good by ear.
+
+## Weight against punch
+
+In the 261 captures the mean of the 50–79 Hz thirds exceeds the mean at 100–200 Hz by a median 5.15 dB. The middle half spans 3.45–6.70. Mix A starts at 7.71, Mix B at 2.10. Require both a small gap (below 4 dB) and excess upper bass (over 2 dB above the goal). The effect reaches full strength by a 2.5 dB gap and 4 dB excess. With EQ, PUNCH and LIMIT unlocked, predicted loss of 3–5 dB ramps in up to 15 extra points of positive PUNCH.
+
+If the first render still has over 2 dB of local surplus and a shelf and a 125–200 Hz bell both cut bass, narrow the bell and allow at most another 0.5 dB of cut at its centre. B's 158 Hz bell goes from Q 1.18 to 3 / 2.5 / 2 as available headroom falls. Gains go from −2.8 / −2.6 / −2.7 to −3.3 / −3.1 / −3.2 dB. This spares the neighbouring notes. On B Open the 126 / 200 Hz thirds relative to 1 kHz go from +6.72 / +4.97 to +7.67 / +5.90 dB. PUNCH settings are 57 / 28 / 31 → 73 / 43 / 46 after rounding. The gain solver sees those settings. GLUE stays at R2.
+
+**B Open recovers the missing body.** At matched maximum ST the 70–282 Hz body increases on 370 of 405 B Open hits (91.4%), on 72.3% in B House and on 78.0% in B Loud. Relative to the original 4a8c236 at equal maximum ST, 70–282 Hz post-hit body goes from −0.255 to +0.067 dB. Against that same original, B House goes from −0.306 to −0.223 and Loud from −0.273 to −0.258. Medians of per-hit differences are taken separately for each pair and need not add. B gains 0.079 / 0.147 / 0.105 dB of kick contrast over R2. The cost on B Open is 0.058 dB of crest and a +0.565 dB movement in the LF harmonic measure, which remains below the dry value. The bass rule stays off on A. The other changes there cost 0.023–0.028 dB of post-hit body.
+
+## Trials reverted
+
+- **Lower threshold alone.** Removing the full 2 dB margin reduced 4–5 kHz by only 0.056–0.067 dB and lost 0.004–0.031 dB of kick across the six.
+- **Broader high cut.** Moving the shelf to 4 kHz at −2.6 dB with a 2 kHz lift and narrower mids took 1.126 dB off A Loud at 4–5 kHz. The relative hats fell 0.794 dB, the matched click lost 0.306 and kick contrast fell 0.056. Another 0.3 dB on the retained 501 Hz boost took A Loud just below R2 on kick (−0.003 dB).
+- **GLUE or PUNCH alone.** Taking 15 points off GLUE on B lost 0.018 / 0.021 / 0.091 dB of kick. Adding 12 points of PUNCH gained 0.160 / 0.164 / 0.143 but lost 0.079 / 0.090 / 0.079 of body. Combining that PUNCH move with 0.5 dB less bass cut and a stronger presence cut gave +0.009 / −0.011 / −0.002 dB of body. Changing the bandwidth was the useful lever.
+
+## Probes, load and tests
+
+The frozen and current executables produce byte-identical probe tables with the bell off and at the same 0.58 ratio. The comparison below changes the fitted ratio only. On a 50 Hz bed of 0.28 peak the limiter stays idle and summed sidebands at ±1…5 multiples of 50 Hz stay below −154 dBc.
+
+| Probe | 0.58, typical B | 0.46, typical A |
+|---|---:|---:|
+| 4.2 kHz gain at carrier peaks 0.10 / 0.20 / 0.28, dB | −0.001 / −0.490 / −1.501 | −0.001 / −0.715 / −1.501 |
+| 50 / 997 Hz THD+N at 6 dB, DRIVE off, dBc | −142.479 / −142.770 | −142.479 / −142.770 |
+| IMD at 6 / 9 dB, DRIVE off, dBc | −103.002 / −103.348 | −103.002 / −103.484 |
+| Sub swing at 3 / 6 / 9 dB, dB | 2.183 / 4.469 / 7.352 | 2.183 / 4.469 / 7.352 |
+| Gain 100 ms after a 9 dB kick, dB | −0.573 | −0.573 |
+| Alias at 10,007 Hz, 44.1 / 48 kHz, dBc | −87.854 / −87.270 | −87.899 / −87.259 |
+| Burst ceiling error at 44.1 / 48 / 96 kHz, dB | −0.222 / −0.280 / −0.281 | −0.222 / −0.280 / −0.281 |
+
+With the full chain and detector active, processing ran at 66.282× → 66.229× realtime, or **1.509% → 1.510% of one core**. Three interleaved calls per executable, each the median of five passes over eight seconds of stereo pink noise, 48 kHz, blocks of 512. A second run measuring user plus system time including setup gave 1.539% → 1.515%. The difference is within run variation. Delay is still 121 / 127 / 199 samples at 44.1 / 48 / 96 kHz.
+
+All **51 tests passed** on macOS arm64. Four new tests cover the club flag, bass, width, locks, detector ratio, residual response and low-mid fitting. Windows/MSVC, other source mixes, DAW playback and blind preference remain unverified.
+
+## Listening files
+
+Under `plugin/build/sound-lab/round-3/matched/`, compare `baseline.wav` (R2) with `new.wav` (R3) in each directory. Use `matched-I/` for the separate integrated comparison. Both sets use attenuation only. All eight pairs in each set were reopened and agree to 0.001 LU on the selected measure. The two Streaming pairs also match byte for byte. Cues select the greatest absolute reduction of summed 4–5 kHz power over 32 consecutive frames, about six seconds. Deltas are 4–5 kHz / hats at matched ST in that passage.
+
+| Directory | Passage | Δ dB | Listen for |
+|---|---|---:|---|
+| Mix A/tech-house-dynamic-open/ | 3:38.1–3:44.1 | −0.37 / −0.15 | Bright hits and decay. Check the kick at 1:18–1:24. |
+| Mix A/house-balanced/ | 3:38.1–3:44.1 | −0.75 / −0.20 | Largest change. Check hat texture and centre image. |
+| Mix A/tech-house-loud-tight/ | 3:38.1–3:44.1 | −0.38 / −0.09 | Attack above the bass. Check bass rasp at 1:12–1:24. |
+| Mix B/tech-house-dynamic-open/ | 4:22.8–4:28.8 | −0.65 / −0.03 | Check weight and separation at 2:03.4–2:15.4 first. |
+| Mix B/house-balanced/ | 4:33.3–4:39.3 | −0.59 / −0.01 | Hat decay between kicks. |
+| Mix B/tech-house-loud-tight/ | 4:31.6–4:37.6 | −0.56 / +0.04 | Click and high percussion against the low end. |
+| Mix A/streaming-balanced/ | 2:07–2:19 | 0 / 0 | Identical control. |
+| Mix B/streaming-balanced/ | 2:03.4–2:15.4 | 0 / 0 | Identical control. |
+
+## Reproduction
+
+Run at repository root with the frozen R2 executable and the two dry inputs supplied as `R2`, `MIX_A` and `MIX_B`. A repeat in a fresh directory reproduced the 16 raw WAVs, 32 listening WAVs, `songs.tsv` and `details.tsv` byte for byte. Use a fresh directory for a new render. Omit `--render` to remeasure existing raw masters. FFmpeg is required. The extra matched analysis uses NumPy and SciPy.
+
+```sh
+export npm_config_cache=/tmp/masterista-npm CLANG_MODULE_CACHE_PATH=/tmp/masterista-clang
+npm run plugin:test
+exe="$PWD/plugin/build/tests/MasteristaTests"
+lab="$PWD/plugin/build/sound-lab/round-3"
+mkdir -p "$lab"
+run=$(mktemp -d "$lab/repeat.XXXXXX")
+cp "$R2" "$run/MasteristaTests-baseline"
+python3 plugin/tests/sound_lab.py --lab "$run" --render --integrated \
+  --mix "Mix A=$MIX_A" --mix "Mix B=$MIX_B"
+python3 plugin/tests/sound_lab.py --lab "$run" --details-only \
+  --mix "Mix A=$MIX_A" --mix "Mix B=$MIX_B"
+"$R2" --measure presence > "$run/r2.tsv"
+"$exe" --measure presence 0.58 > "$run/armed58.tsv"
+"$exe" --measure presence 0.46 > "$run/armed46.tsv"
+cmp "$run/r2.tsv" "$run/armed58.tsv"
+"$exe" --measure survey "$run"/baseline-*/*.wav "$run"/new-*/*.wav > "$run/spectra.tsv"
+```
+
+The driver writes `songs.tsv`, `details.tsv`, `cpu.tsv` and the unarmed probes alongside the WAVs. Use `--measure survey` on each reference passing the selection in the survey notes. It emits anonymous indices, one capture and one whole-song row per record. Keep the two spans separate when aggregating.
+
+---
+
 # Round 2 · 12 December 2026
 
 **One addition survived.** Listen to Mix A Loud at 3:36.2. The loud 4–5 kHz edge comes down 0.54 dB in that passage, while the 6.3–10 kHz band moves +0.01 dB. The assistant now arms a dynamic bell when a loud goal and a bright capture coincide. The R1 bass fit, PUNCH and linked limiter stay. **The weight trade-off remains**, especially on Mix B Open. A correction that restored all six bass thirds lost kick contrast on three renders against the original. No sound was played. Preference and the texture of the hats still need listening.

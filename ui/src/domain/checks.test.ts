@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DISPLAY_FREQS, PARAMS, THIRDS, type EngineState, type Meters } from "@shared/contract";
-import { runChecks } from "./checks";
+import { peakRoomDb, runChecks } from "./checks";
 import { curveAt } from "./eq";
 
 const state = (): EngineState => ({
@@ -15,7 +15,10 @@ const state = (): EngineState => ({
   } },
   target: { tone: THIRDS.map(() => 0), tolerance: THIRDS.map(() => 2), side: [null, null, null, null] },
   locks: { eq: false, punch: false, glue: false, stereo: false, limit: false },
+  lastFit: null,
+  presenceArmed: false,
   slot: "a",
+  slots: { a: { hasSettings: true, differs: false, presetId: "house/balanced" }, b: { hasSettings: false, differs: false, presetId: null } },
   compare: false,
   compareGainDb: 0,
   glueRef: -12,
@@ -23,19 +26,33 @@ const state = (): EngineState => ({
   sampleRate: 48000,
   standalone: false,
   playing: true,
-  history: { canUndo: false, canRedo: false },
+  history: { canUndo: false, canRedo: false, undoLabel: null, redoLabel: null },
   reference: null,
   notice: null,
+  noticeCode: null,
 });
 
 const meters = (over: Partial<Meters["output"]> = {}, rest: Partial<Meters> = {}): Meters => ({
   input: { momentary: -16, shortTerm: -16, integrated: -17, truePeak: -1, maxShortTerm: -15 },
   output: { momentary: -9, shortTerm: -9.5, integrated: -10, truePeak: -1.1, maxShortTerm: -9, ...over },
+  punchHit: null,
+  presenceDb: 0,
   gr: { glue: 1, limit: 2, punch: 0 },
   correlation: 0.8,
   side: [-30, -12, -9, -7],
   peaks: { input: [-2, -2], output: [-1.2, -1.3] },
   ...rest,
+});
+
+it("calculates peak room from the ceiling and goal even before playback", () => {
+  const s = state();
+  s.params["limit.target"] = 5;
+  s.params["limit.ceiling"] = -0.5;
+  expect(peakRoomDb(s)).toBe(6.5);
+  s.params["limit.target"] = 6;
+  expect(peakRoomDb(s, -3)).toBe(3);
+  s.params["limit.target"] = 0;
+  expect(peakRoomDb(s, 0)).toBe(14);
 });
 
 describe("checks", () => {
