@@ -1,5 +1,5 @@
-import type { EngineState, Meters, SpectrumFrame } from "@shared/contract";
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { REFERENCE_ID, type Command, type EngineState, type Meters, type SpectrumFrame } from "@shared/contract";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { connectEngine, type HostWindow } from "../bridge/connect";
 import type { Engine, Send } from "../bridge/types";
 import { createFeed, type Feed } from "./feed";
@@ -10,9 +10,46 @@ export type EngineView = {
   meters: Feed<Meters>;
   spectrum: Feed<SpectrumFrame>;
   send: Send;
+  commandError: string;
+  compareError: string;
+  replacement: string;
+  dismissReplacement: () => void;
 };
 
 const NOT_CONNECTED = { ok: false, error: "The engine is not connected yet" } as const;
+const ACTION: Partial<Record<Command["type"], string>> = {
+  "history.undo": "undo the last change",
+  "history.redo": "redo the change",
+  "slot.select": "switch slots",
+  "slot.copy": "copy these settings",
+  "lock.set": "change the lock",
+  "meters.reset": "reset the meters",
+  "transport.setPlaying": "switch playback",
+  "param.set": "apply the edit",
+};
+
+function sameSettings(a: EngineState["params"], b: EngineState["params"]) {
+  return a === b || (Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(id => a[id] === b[id]));
+}
+
+// Opening the native chooser and starting capture both return before any edits change.
+// Only offer undo once the engine applies settings and clears EDITED on the same slot.
+export function appliedChange(cmd: Command, before: EngineState, after: EngineState): string {
+  if (!before.preset.modified || after.preset.modified || before.slot !== after.slot ||
+      !after.history.canUndo || after.history.canRedo || sameSettings(before.params, after.params)) return "";
+  switch (cmd.type) {
+    case "preset.load":
+      if (cmd.id !== after.preset.id) return "";
+      return cmd.id === before.preset.id ? "Goal reapplied" : "Goal applied";
+    case "analysis.start":
+      return after.analysis.phase === "solving" || after.analysis.phase === "ready" ? "Analysis applied" : "";
+    case "reference.choose":
+    case "reference.file":
+      return after.preset.id === REFERENCE_ID ? "Reference applied" : "";
+    default:
+      return "";
+  }
+}
 
 /**
  * The C++ engine owns the state; this hook only mirrors it. mst_state becomes React state; the
@@ -21,6 +58,10 @@ const NOT_CONNECTED = { ok: false, error: "The engine is not connected yet" } as
 export function useEngineConnection(win: HostWindow): EngineView {
   const [state, setState] = useState<EngineState | null>(null);
   const [kind, setKind] = useState<Engine["kind"] | null>(null);
+  const [commandError, setCommandError] = useState("");
+  const [compareError, setCompareError] = useState("");
+  const [replacement, setReplacement] = useState("");
+  const pending = useRef<Command | null>(null);
   const engineRef = useRef<Engine | null>(null);
   const meters = useMemo(() => createFeed<Meters>(), []);
   const spectrum = useMemo(() => createFeed<SpectrumFrame>(), []);
@@ -35,7 +76,25 @@ export function useEngineConnection(win: HostWindow): EngineView {
       }
       engine = connected;
       engineRef.current = connected;
-      connected.on("state", setState);
+      let prev: EngineState | null = null;
+      connected.on("state", next => {
+        if (prev) {
+          // A capture tick sends the entire snapshot. Keep unchanged EQ inputs stable.
+          const { params, target } = prev;
+          const sameParams = sameSettings(params, next.params);
+          const sameTarget = (["tone", "tolerance", "side"] as const).every(k =>
+            next.target[k].length === target[k].length && next.target[k].every((v, i) => v === target[k][i]));
+          next = { ...next, params: sameParams ? params : next.params, target: sameTarget ? target : next.target };
+          if (pending.current && prev.preset.modified && !next.preset.modified) {
+            setReplacement(appliedChange(pending.current, prev, next));
+            pending.current = null;
+          } else if (next.preset.modified || prev.slot !== next.slot || !next.history.canUndo) {
+            setReplacement("");
+          }
+        }
+        prev = next;
+        setState(next);
+      });
       connected.on("meters", (m) => meters.push(m));
       connected.on("spectrum", (s) => spectrum.push(s));
       setKind(connected.kind);
@@ -48,8 +107,31 @@ export function useEngineConnection(win: HostWindow): EngineView {
     };
   }, [win, meters, spectrum]);
 
-  const send = useMemo<Send>(() => (cmd) => engineRef.current?.send(cmd) ?? Promise.resolve(NOT_CONNECTED), []);
-  return { kind, state, meters, spectrum, send };
+  const send = useMemo<Send>(() => async (cmd) => {
+    switch (cmd.type) {
+      case "preset.load": case "analysis.start": case "reference.choose": case "reference.file":
+        pending.current = cmd;
+        setReplacement("");
+        break;
+      case "history.undo": case "history.redo": case "analysis.cancel": case "slot.select":
+        pending.current = null;
+        setReplacement("");
+        break;
+      case "param.set": case "param.gesture": case "compare.set":
+        setReplacement("");
+        break;
+    }
+    const reply = await (engineRef.current?.send(cmd) ?? NOT_CONNECTED);
+    if (!reply.ok && pending.current === cmd) pending.current = null;
+    if (cmd.type !== "param.gesture") {
+      const action = ACTION[cmd.type];
+      setCommandError(!reply.ok && action ? `Couldn’t ${action}. Try again.` : "");
+      setCompareError(!reply.ok && cmd.type === "compare.set" ? "Couldn’t switch BYPASS. Try again." : "");
+    }
+    return reply;
+  }, []);
+  const dismissReplacement = useCallback(() => setReplacement(""), []);
+  return { kind, state, meters, spectrum, send, commandError, compareError, replacement, dismissReplacement };
 }
 
 export const EngineContext = createContext<EngineView | null>(null);

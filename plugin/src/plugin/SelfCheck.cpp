@@ -17,7 +17,7 @@ namespace
         main: !!document.querySelector('main[role=tabpanel]'),
         connecting: document.body.innerText.includes('CONNECTING'),
         tiles: document.querySelectorAll('[role=tab]').length,
-        goal: (document.querySelector('[aria-haspopup=dialog]') || {}).innerText || null,
+        goal: (document.getElementById('goal-button') || {}).innerText || null,
         status: (document.querySelector('.analysis-status') || {}).innerText || null,
         analyze: ([...document.querySelectorAll('button')].find(b => /ANALY|LISTEN|TAILOR/.test(b.innerText)) || {}).innerText || null,
         checks: [...document.querySelectorAll('[aria-label="Live output checks"] li:not([aria-hidden])')].map(li => li.innerText.replace(/\s+/g, ' ').trim()),

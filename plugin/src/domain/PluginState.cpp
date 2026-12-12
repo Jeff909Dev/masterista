@@ -127,6 +127,7 @@ juce::ValueTree PluginState::snapshot() const
     auto tree = const_cast<juce::AudioProcessorValueTreeState&> (apvts).copyState();
     const std::scoped_lock guard (lock);
     tree.setProperty ("glueRef", glueRef.load(), nullptr);
+    tree.setProperty ("presenceRatio", presenceRatio.load(), nullptr);
     tree.setProperty ("preset", juce::String (presetId), nullptr);
     tree.setProperty ("presetModified", presetModified.load(), nullptr);
     return tree;
@@ -136,14 +137,16 @@ void PluginState::restoreSnapshot (const juce::ValueTree& tree)
 {
     auto copy = tree.createCopy();
     const double ref = copy.getProperty ("glueRef", glueRef.load());
+    const double ratio = copy.getProperty ("presenceRatio", 0.0);
     const auto id = copy.getProperty ("preset", juce::String (presetId)).toString().toStdString();
     const bool modified = copy.getProperty ("presetModified", false);
-    for (const auto* key : { "glueRef", "preset", "presetModified" })
+    for (const auto* key : { "glueRef", "presenceRatio", "preset", "presetModified" })
         copy.removeProperty (key, nullptr);
     applying = true;
     apvts.replaceState (copy);
     applying = false;
     glueRef = ref;
+    presenceRatio = ratio;
     {
         const std::scoped_lock guard (lock);
         presetId = id;
@@ -211,6 +214,8 @@ void PluginState::writeSettings (const ChainSettings& s, const Locks& keep)
         setParam (id, value);
     if (! keep.glue)
         glueRef = s.glueRef;
+    if (! keep.eq)
+        presenceRatio = s.presenceRatio;
     applying = false;
 }
 
@@ -281,7 +286,7 @@ void PluginState::startSolve (bool refine)
         if (refineEq)
         {
             const auto t = tailor (*sec, *a, *goal, settings, target, true);
-            return SolveJob { t.solution, t.settings.bands, generation };
+            return SolveJob { t.solution, t.settings.bands, generation, t.settings.presenceRatio };
         }
         return SolveJob { solveGain (*sec, settings, target), std::nullopt, generation };
     });
@@ -365,6 +370,7 @@ void PluginState::tick()
             {
                 auto s = current();
                 s.bands = *job.bands;
+                presenceRatio = job.presenceRatio;
                 for (const auto& [id, value] : paramValues (s, true, false, false, false, false))
                     setParam (id, value);
             }
@@ -484,6 +490,7 @@ std::optional<std::string> PluginState::apply (const Command& command)
         {
             auto here = apvts.copyState();
             here.setProperty ("glueRef", glueRef.load(), nullptr);
+            here.setProperty ("presenceRatio", presenceRatio.load(), nullptr);
             here.setProperty ("preset", juce::String (presetId), nullptr);
             slots[slotB ? 1 : 0] = here;
             auto& there = slots[sel->b ? 1 : 0];
@@ -494,9 +501,11 @@ std::optional<std::string> PluginState::apply (const Command& command)
                 const auto id = there.getProperty ("preset", juce::String (presetId)).toString().toStdString();
                 auto copy = there.createCopy();
                 copy.removeProperty ("glueRef", nullptr);
+                copy.removeProperty ("presenceRatio", nullptr);
                 copy.removeProperty ("preset", nullptr);
                 apvts.replaceState (copy);
                 glueRef = ref;
+                presenceRatio = (double) there.getProperty ("presenceRatio", 0.0);
                 {
                     const std::scoped_lock guard (lock);
                     presetId = id;
@@ -516,6 +525,7 @@ std::optional<std::string> PluginState::apply (const Command& command)
     {
         auto here = apvts.copyState();
         here.setProperty ("glueRef", glueRef.load(), nullptr);
+        here.setProperty ("presenceRatio", presenceRatio.load(), nullptr);
         here.setProperty ("preset", juce::String (presetId), nullptr);
         slots[slotB ? 0 : 1] = here;
         bump();
@@ -643,6 +653,7 @@ juce::MemoryBlock PluginState::save()
                                      + (locks.stereo ? "s" : "") + (locks.limit ? "l" : ""), nullptr);
     }
     state.setProperty ("glueRef", glueRef.load(), nullptr);
+    state.setProperty ("presenceRatio", presenceRatio.load(), nullptr);
     state.setProperty ("version", kStateVersion, nullptr);
     // The analysis (not its audio) comes back with the session, so its readings and smart presets stay.
     // Under the lock: a host saves from any thread while the timer may be landing a new analysis.
@@ -689,11 +700,12 @@ bool PluginState::restore (const void* data, int size)
     const bool modified = state.getProperty ("presetModified", false);
     const auto lockText = state.getProperty ("locks").toString();
     const double ref = state.getProperty ("glueRef", -12.0);
+    const double ratio = state.getProperty ("presenceRatio", 0.0);
     const auto analysisText = state.getProperty ("analysis").toString();
     const auto smartText = state.getProperty ("smart").toString();
     const double master = state.getProperty ("master", std::numeric_limits<double>::quiet_NaN());
     const auto referenceText = state.getProperty ("reference").toString();
-    for (const auto* key : { "preset", "presetModified", "locks", "glueRef", "version", "analysis", "smart", "master", "reference" })
+    for (const auto* key : { "preset", "presetModified", "locks", "glueRef", "presenceRatio", "version", "analysis", "smart", "master", "reference" })
         state.removeProperty (key, nullptr);
     // A parameter the saved state lacks takes its default, as in a fresh instance.
     for (const auto& spec : paramSpecs())
@@ -707,6 +719,7 @@ bool PluginState::restore (const void* data, int size)
     apvts.replaceState (state);
     applying = false;
     glueRef = std::isfinite (ref) ? ref : -12.0;
+    presenceRatio = std::isfinite (ratio) && ratio > 0 ? ratio : 0;
     std::optional<Preset> restoredReference;
     if (const auto r = juce::JSON::parse (referenceText); r.isObject())
         if (const auto* tone = r["tone"].getArray(); tone != nullptr && tone->size() == kThirds)

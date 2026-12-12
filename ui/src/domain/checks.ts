@@ -1,6 +1,6 @@
 import { DISPLAY_FREQS, LOUDNESS_TARGETS, THIRDS, type EngineState, type Meters } from "@shared/contract";
 import { curveAt, referenceLevel } from "./eq";
-import { freq } from "./format";
+import { freqWithUnit } from "./format";
 
 export type CheckId = "loudness" | "peaks" | "low" | "phase" | "dynamics" | "tone";
 export type Check = {
@@ -35,8 +35,9 @@ export function runChecks(state: EngineState, meters: Meters | null, outputAvg: 
   const checks: Check[] = [];
   const idle = (id: CheckId, detail = "Play the song to check") => ({ id, label: CHECK_LABELS[id], ok: null, detail });
 
-  if (!state.analysis.result || state.compare || !sounding || !out) {
-    const reason = state.compare ? "Turn off BYPASS to check the master" : !state.analysis.result ? "Analyze the mix to check the master" : "Play the song to check";
+  const busy = state.analysis.matching || state.analysis.phase === "listening" || state.analysis.phase === "solving";
+  if (!state.analysis.result || state.compare || busy || !sounding || !out) {
+    const reason = state.compare ? "Turn off BYPASS to check the master" : busy ? "Waiting for the new result" : !state.analysis.result ? "Analyze the mix to check the master" : "Play the song to check";
     return (Object.keys(CHECK_LABELS) as CheckId[]).map((id) => idle(id, reason));
   }
 
@@ -48,10 +49,10 @@ export function runChecks(state: EngineState, meters: Meters | null, outputAvg: 
     ok: Math.abs(off) <= 1,
     detail:
       Math.abs(off) <= 1
-        ? `Loudest part at ${loudest.toFixed(1)} LUFS, on the goal of ${goal}`
+        ? `Loudest part at ${loudest.toFixed(1)} LUFS, within 1 dB of the goal`
         : off > 0
-          ? `Loudest part ${off.toFixed(1)} dB over the goal: analyze again or lower the goal`
-          : `Loudest part ${(-off).toFixed(1)} dB under the goal: analyze the loudest part of the song`,
+          ? `${off.toFixed(1)} dB over the goal. Check LIMIT.`
+          : `${(-off).toFixed(1)} dB below the goal. Analyze the loudest part.`,
   });
 
   const over = out.truePeak - ceiling;
@@ -59,7 +60,8 @@ export function runChecks(state: EngineState, meters: Meters | null, outputAvg: 
     id: "peaks",
     label: CHECK_LABELS.peaks,
     ok: over <= 0.1,
-    detail: over <= 0.1 ? `True peak ${out.truePeak.toFixed(1)} dBTP, under the ${ceiling.toFixed(1)} ceiling` : `True peak ${over.toFixed(1)} dB over the ceiling: turn TRUE PEAK on`,
+    detail: over <= 0.1 ? `True peak ${out.truePeak.toFixed(1)} dBTP. Ceiling ${ceiling.toFixed(1)} dBTP.`
+      : `${over.toFixed(1)} dB over the ceiling. ${(state.params["limit.on"] ?? 1) < 0.5 ? "Enable LIMIT." : (state.params["limit.tp"] ?? 1) < 0.5 ? "Enable TRUE PEAK." : "Check LIMIT gain."}`,
   });
 
   const lowSide = meters.side[0] ?? -60;
@@ -67,7 +69,7 @@ export function runChecks(state: EngineState, meters: Meters | null, outputAvg: 
     id: "low",
     label: CHECK_LABELS.low,
     ok: lowSide <= -15,
-    detail: lowSide <= -15 ? "Low end centred: mono under 150 Hz" : `Wide low end (side ${lowSide.toFixed(0)} dB): set STEREO LOW to MONO`,
+    detail: lowSide <= -15 ? "Below 150 Hz, the sides are at least 15 dB below the centre." : "Wide bass. Try MONO on the LOW band in STEREO.",
   });
 
   const corr = meters.correlation;
@@ -75,7 +77,7 @@ export function runChecks(state: EngineState, meters: Meters | null, outputAvg: 
     id: "phase",
     label: CHECK_LABELS.phase,
     ok: corr >= 0.2,
-    detail: corr >= 0.2 ? `Correlation ${corr.toFixed(2)}: safe in mono` : `Correlation ${corr.toFixed(2)}: the sides cancel in mono, narrow STEREO`,
+    detail: corr >= 0.2 ? `Left/right correlation ${corr.toFixed(2)}` : "Low correlation. Check in mono or narrow STEREO.",
   });
 
   const psr = out.truePeak - out.shortTerm;
@@ -83,7 +85,7 @@ export function runChecks(state: EngineState, meters: Meters | null, outputAvg: 
     id: "dynamics",
     label: CHECK_LABELS.dynamics,
     ok: psr >= 6,
-    detail: psr >= 6 ? `Peaks ${psr.toFixed(1)} dB over the loudness: punchy` : `Only ${psr.toFixed(1)} dB of peak over loudness: lower the goal or the GLUE`,
+    detail: psr >= 6 ? `Peaks ${psr.toFixed(1)} dB above short-term loudness.` : "Peaks close to average. Try less GLUE or a lower goal.",
   });
 
   checks.push(toneCheck(state, outputAvg));
@@ -92,7 +94,7 @@ export function runChecks(state: EngineState, meters: Meters | null, outputAvg: 
 
 /** The output's long-term balance against the goal's range, from 40 Hz to 12 kHz. */
 export function toneCheck(state: EngineState, outputAvg: readonly number[] | null): Check {
-  if (!outputAvg) return { id: "tone", label: CHECK_LABELS.tone, ok: null, detail: "Play the song to check" };
+  if (!outputAvg || Math.max(...outputAvg) <= -110) return { id: "tone", label: CHECK_LABELS.tone, ok: null, detail: "Play the song to check" };
   const ref = referenceLevel(DISPLAY_FREQS, outputAvg);
   let worst = 0;
   let worstAt = 1000;
@@ -123,7 +125,7 @@ export function toneCheck(state: EngineState, outputAvg: readonly number[] | nul
     label: CHECK_LABELS.tone,
     ok,
     detail: ok
-      ? "Balance inside the goal's range"
-      : `${worst > 0 ? "Too much" : "Not enough"} around ${freq(worstAt)} Hz (${Math.abs(worst).toFixed(1)} dB outside the range)`,
+      ? "Most of the tonal balance falls within the goal's range."
+      : `${worst > 0 ? "Too much" : "Not enough"} around ${freqWithUnit(worstAt)}. Check EQ.`,
   };
 }

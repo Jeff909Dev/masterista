@@ -22,7 +22,7 @@ export function freq(hz: number): string {
 }
 
 export function freqWithUnit(hz: number): string {
-  return hz >= 1000 ? `${freq(hz)}Hz` : `${freq(hz)} Hz`;
+  return hz >= 1000 ? `${freq(hz).slice(0, -1)} kHz` : `${freq(hz)} Hz`;
 }
 
 export function percent(value: number): string {

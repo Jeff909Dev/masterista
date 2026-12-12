@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { bandResponseDb, eqResponseDb, type Band } from "./eq";
+import { bandResponseDb, eqResponseDb, nudgeLogFrequency, type Band } from "./eq";
 
 describe("EQ response (the C++ bandResponseDb, line for line)", () => {
+  it("nudges the logarithmic frequency dial in whole Hz at the low end and clamps both limits", () => {
+    const move = (hz: number, steps: number) => Math.round(10 ** nudgeLogFrequency(Math.log10(hz), steps));
+    expect(move(20, 1)).toBe(21);
+    expect(move(20, -1)).toBe(20);
+    expect(move(120, -1)).toBe(119);
+    expect(move(20000, 10)).toBe(20000);
+    expect(move(10000, 1)).toBeGreaterThan(10001);
+  });
   it("a bell gives its gain at its frequency", () => {
     expect(bandResponseDb("bell", 1000, 6, 1, 1000)).toBeCloseTo(6, 6);
     expect(bandResponseDb("bell", 250, -4.5, 2, 250)).toBeCloseTo(-4.5, 6);

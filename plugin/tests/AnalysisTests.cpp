@@ -186,3 +186,80 @@ TEST ("sound: the second EQ fit corrects a persistent broad excess")
         excess += (tone[t] - goal.tone[t]) / 5;
     CHECK (std::abs (excess) < 1.52);
 }
+
+TEST ("sound: the second EQ fit fills a broad midrange dip and takes out upper bass")
+{
+    auto input = test::pink (0.25, 6, 48000, 127);
+    const Section section { std::move (input.left), std::move (input.right), 48000 };
+    const auto a = analyseSection (section);
+    Preset goal = *library().find ("house/balanced");
+    goal.tone = a.tone;
+    for (int t = 0; t < kThirds; ++t)
+    {
+        const double f = thirdCentre (t);
+        goal.tone[(size_t) t] += 5 * std::exp (-2.77 * std::pow (std::log2 (f / 500), 2))
+                              - 5 * std::exp (-2.77 * std::pow (std::log2 (f / 160), 2));
+    }
+    goal.tone = normalised (goal.tone);
+    auto s = lab::isolated();
+    s.eqOn = true;
+    s.bands = fitEq (a.tone, goal.tone, section.sampleRate);
+    const auto result = tailor (section, a, goal, s, -18, true);
+    const auto tone = masterTone (section, result.settings);
+    double bass = 0, dip = 0;
+    for (size_t t = 8; t <= 10; ++t) // 126–200 Hz and 398–631 Hz
+    {
+        bass += (tone[t] - goal.tone[t]) / 3;
+        dip += (goal.tone[t + 5] - tone[t + 5]) / 3;
+    }
+    CHECK (std::abs (bass) < 1.9);
+    CHECK (std::abs (dip) < 2.2);
+    for (const auto& band : result.settings.bands)
+        CHECK (band.gain >= -4 && band.gain <= 3);
+}
+
+TEST ("assistant: PUNCH allows for contrast lost at the target, only with an analysed mix and an unlocked LIMIT")
+{
+    SectionAnalysis a;
+    a.psr = 14;
+    Preset goal = *library().find ("house/balanced");
+    const auto punch = [&] (Locks locks) { return suggest (a, goal, ChainSettings {}, locks).punch; };
+    NEAR (punch ({}), 0.05, 0.001);
+    a.spectrum.valid = true;
+    NEAR (punch ({}), 0.25, 0.001); // 7.5 dB to lose, capped at 20 extra points
+    Locks locked;
+    locked.limit = true;
+    NEAR (punch (locked), 0.05, 0.001);
+    goal.loudness = -12;
+    NEAR (punch ({}), 0.05, 0.001);
+    goal.loudness = -7;
+    a.psr = 9;
+    NEAR (punch ({}), 0.30, 0.001); // a dense input loses only 2.5 dB
+}
+
+TEST ("assistant: only a bright, loud fit arms the presence bell and EQ lock preserves it")
+{
+    auto input = test::pink (0.25, 4, 48000, 234);
+    const Section section { std::move (input.left), std::move (input.right), 48000 };
+    const auto a = analyseSection (section);
+    auto goal = *library().find ("house/balanced");
+    auto s = lab::isolated();
+    s.eqOn = true;
+    s.drive = goal.drive;
+    s.ceilingDb = goal.ceiling;
+    for (auto& b : s.bands)
+        b.on = false;
+    goal.tone = a.tone;
+    NEAR (tailor (section, a, goal, s, -7, true).settings.presenceRatio, 0, 1e-9);
+    for (size_t t = 22; t <= 24; ++t)
+        goal.tone[t] -= 6;
+    const auto bright = tailor (section, a, goal, s, -8, true);
+    CHECK (bright.settings.presenceRatio > 0.1 && bright.settings.presenceRatio < 0.6);
+    CHECK (bright.solution.reached);
+    NEAR (masterLoudness (section, bright.settings), -8, 0.1);
+    NEAR (tailor (section, a, goal, s, -10, true).settings.presenceRatio, 0, 1e-9);
+    Locks keep;
+    keep.eq = true;
+    NEAR (suggest (a, goal, bright.settings, keep).presenceRatio, bright.settings.presenceRatio, 1e-9);
+    NEAR (suggest (a, goal, bright.settings, {}).presenceRatio, 0, 1e-9);
+}

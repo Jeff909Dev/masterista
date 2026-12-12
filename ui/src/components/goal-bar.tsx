@@ -1,6 +1,7 @@
 import type { EngineState, PresetInfo } from "@shared/contract";
 import { useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { useEngine } from "../state/use-engine";
+import { character, matchesGoal } from "../domain/goals";
 import { Button } from "./controls/button";
 import { IconChevronDown, IconChevronLeft, IconChevronRight, IconClear, IconReapply, IconReference, IconSmart } from "./icons";
 import { useListbox } from "./overlay/use-listbox";
@@ -20,7 +21,7 @@ export function presetLabel(p: PresetInfo | undefined): string {
 
 /** The goal: which researched target the assistant aims the song at. */
 export function GoalBar({ state }: { state: EngineState }) {
-  const { send } = useEngine();
+  const { send, commandError } = useEngine();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const anchor = useRef<HTMLButtonElement>(null);
@@ -38,39 +39,47 @@ export function GoalBar({ state }: { state: EngineState }) {
     anchor.current?.focus({ preventScroll: true });
   };
   const chooseReference = async () => {
-    closeAfterPick();
     setError("");
     const reply = await send({ type: "reference.choose" });
     if (!reply.ok) setError("Couldn’t open the reference picker. Choose Load Reference again.");
   };
   const step = (delta: number) => {
     const next = list[(index + delta + list.length) % list.length];
-    if (next) load(next);
+    if (next && next !== state.preset.id) void load(next);
   };
   const isSmart = state.smart.includes(state.preset.id);
-  const notice = error || state.notice;
+  const rawNotice = commandError || error || state.notice;
+  const notice = rawNotice?.includes("file could not be read as a song")
+    ? "Unreadable reference. Try WAV, AIFF, FLAC or MP3, at least 6 s."
+    : rawNotice;
+  const retryReference = notice && /reference|audio file/i.test(notice);
+  const stepTitle = (delta: number) => {
+    const id = list[(index + delta + list.length) % list.length];
+    return `${isSmart ? "SMART matches" : "All goals"} · ${presetLabel(state.presets.find(p => p.id === id))}. Applies to unlocked stages.`;
+  };
 
   return (
     <div className="flex h-11 shrink-0 items-center gap-1.5 px-3">
-      <Button variant="icon" size="md" ariaLabel="Previous goal" onClick={() => step(-1)}>
+      <Button variant="icon" size="md" ariaLabel="Previous goal" title={stepTitle(-1)} onClick={() => step(-1)}>
         <IconChevronLeft size={14} />
       </Button>
       <div className="relative flex h-full min-w-0 flex-1 items-center">
         <button
           ref={anchor}
+          id="goal-button"
           type="button"
           aria-haspopup="dialog"
           aria-controls={open ? "goal-browser" : undefined}
           aria-expanded={open}
           aria-describedby={notice ? "goal-notice" : undefined}
-          title={`Choose a mastering goal. Current goal: ${presetLabel(current)}`}
+          title={`${presetLabel(current)}. Choose a goal or load a reference track. Arrows step through ${isSmart ? "SMART matches" : "all goals"}.`}
           onKeyDown={(e) => {
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               setOpen(true);
             }
           }}
-          onClick={() => setOpen((o) => !o)}
+          onClick={() => setOpen(o => !o)}
           className={`flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-[var(--stp-radius-sm)] px-3 text-left outline-none hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-[#F59E0B] ${notice ? "mt-0.5 h-6 self-start" : "h-8"}`}
           style={{ background: "var(--display)", boxShadow: "var(--stp-relief-down)" }}
         >
@@ -82,7 +91,7 @@ export function GoalBar({ state }: { state: EngineState }) {
           </span>
           {isSmart && (
             <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] tracking-[0.12em] text-[var(--muted)]" title="One of the ten goals that suit your song best">
-              <IconSmart size={12} /> SMART {state.smart.indexOf(state.preset.id) + 1}
+              <IconSmart size={12} /> SMART {state.smart.indexOf(state.preset.id) + 1}/{state.smart.length}
             </span>
           )}
           {state.preset.modified && (
@@ -92,25 +101,26 @@ export function GoalBar({ state }: { state: EngineState }) {
           )}
           <IconChevronDown size={14} className="ml-auto shrink-0 text-[var(--muted)]" />
         </button>
-        <span id="goal-notice" role="status" className="pointer-events-none absolute inset-x-0 top-[27px] z-10 rounded-[2px] bg-[var(--display)] px-3 text-[11px] leading-[14px] text-[var(--mst-bad)]">{notice}</span>
+        <span id="goal-notice" role="status" title={rawNotice || undefined} className="absolute inset-x-0 top-[28px] z-10 truncate rounded-[2px] bg-[var(--display)] px-3 text-[11px] leading-[14px] text-[var(--mst-bad)]">{notice}</span>
       </div>
-      <Button variant="icon" size="md" ariaLabel="Next goal" onClick={() => step(1)}>
+      {retryReference && <Button ariaLabel="Retry loading a reference" onClick={() => void chooseReference()} className="font-mono">RETRY</Button>}
+      <Button variant="icon" size="md" ariaLabel="Next goal" title={stepTitle(1)} onClick={() => step(1)}>
         <IconChevronRight size={14} />
       </Button>
       <Button
         variant="ghost"
         size="sm"
         disabled={!state.preset.modified}
-        title={state.preset.modified ? "Apply the goal again: your edits go, locked modules stay" : "Nothing to reapply: the settings are the goal's"}
-        onClick={() => load(state.preset.id)}
+        title={state.preset.modified ? "Reapply this goal and replace edits on unlocked stages" : "There are no edits to replace"}
+        onClick={() => void load(state.preset.id)}
         className="font-mono text-[10px] tracking-[0.14em]"
       >
         <IconReapply size={13} /> REAPPLY
       </Button>
       {open && (
         <Popover id="goal-browser" anchorRef={anchor} initialFocusRef={search} onClose={() => setOpen(false)} role="dialog" ariaLabel="Choose a mastering goal" matchWidth>
-          <GoalBrowser state={state} input={search} onPick={(id) => { load(id); closeAfterPick(); }}
-            onReference={() => void chooseReference()} />
+          <GoalBrowser state={state} input={search} onPick={(id) => { closeAfterPick(); if (id !== state.preset.id) void load(id); }}
+            onReference={() => { closeAfterPick(); void chooseReference(); }} />
         </Popover>
       )}
     </div>
@@ -135,8 +145,7 @@ function GoalBrowser({ state, input, onPick, onReference }: {
   }
   const families = new Map<string, PresetInfo[]>();
   for (const p of state.presets) {
-    const label = `${p.familyName} ${p.name}`.toLowerCase();
-    if (!words.every((word) => label.includes(word))) continue;
+    if (!matchesGoal(p, query)) continue;
     const family = p.id === "reference" ? "Reference track" : p.familyName;
     const familyGoals = families.get(family);
     if (familyGoals) familyGoals.push(p);
@@ -163,7 +172,7 @@ function GoalBrowser({ state, input, onPick, onReference }: {
         <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[2px] bg-[var(--display)] px-2 focus-within:outline-2 focus-within:outline-[var(--accent)]">
           <span className="font-mono text-[10px] tracking-[0.12em] text-[var(--muted)]">FIND</span>
           <input ref={input} type="search" aria-label="Find a goal by genre or character" aria-controls="goal-options"
-            value={query} placeholder="Genre or character" onChange={(e) => setQuery(e.target.value)} onKeyDown={enterList}
+            value={query} placeholder="Genre, character or sound" onChange={(e) => { setQuery(e.target.value); if (list.current) list.current.scrollTop = 0; }} onKeyDown={enterList}
             className="min-w-0 flex-1 bg-transparent text-[13px] caret-[var(--accent)] outline-none placeholder:text-[var(--muted)]" />
           {query && (
             <button type="button" aria-label="Clear the search" title="Clear the search"
@@ -178,15 +187,18 @@ function GoalBrowser({ state, input, onPick, onReference }: {
           <IconReference size={14} /> LOAD REFERENCE…
         </Button>
       </div>
+      <p className="m-0 shrink-0 border-b border-[var(--border)] px-3 py-1.5 text-[12px] text-[var(--muted)]">
+        {state.analysis.result ? "Choosing a goal refits unlocked stages using your capture." : "Choose a sound, then ANALYZE to fit it to your mix."}
+      </p>
       <div ref={list} className="min-h-0 overflow-y-auto p-1">
-        <GoalOptions key={query} groups={groups} currentId={state.preset.id} onPick={onPick} />
-        {!groups.length && <p role="status" className="m-2 text-[13px] text-[var(--muted)]">No matching goals. Try a genre or a different character.</p>}
+        <GoalOptions key={query} groups={groups} smart={state.smart} currentId={state.preset.id} onPick={onPick} />
+        {!groups.length && <p role="status" className="m-2 text-[13px] text-[var(--muted)]">No matches. Try “house”, “bass” or “brighter”.</p>}
       </div>
     </div>
   );
 }
 
-function GoalOptions({ groups, currentId, onPick }: { groups: GoalGroup[]; currentId: string; onPick: (id: string) => void }) {
+function GoalOptions({ groups, smart, currentId, onPick }: { groups: GoalGroup[]; smart: string[]; currentId: string; onPick: (id: string) => void }) {
   const all: PresetInfo[] = [];
   const indexedGroups: (GoalGroup & { start: number })[] = [];
   for (const group of groups) {
@@ -207,13 +219,18 @@ function GoalOptions({ groups, currentId, onPick }: { groups: GoalGroup[]; curre
             <div className="px-2 pt-2 pb-1 font-mono text-[10px] font-medium tracking-[0.12em] text-[var(--muted)] uppercase">{group.label}</div>
             {group.presets.map((p, i) => {
               const selected = p.id === currentId;
+              const rank = smart.indexOf(p.id) + 1;
+              const sound = character(p);
               return (
-                <button key={p.id} {...optionProps(group.start + i)} type="button" aria-selected={group.start + i === selectedIndex} aria-label={presetLabel(p)}
-                  data-preset={p.id} onClick={() => onPick(p.id)} title={presetLabel(p)}
+                <button key={p.id} {...optionProps(group.start + i)} type="button" aria-selected={group.start + i === selectedIndex}
+                  aria-label={`${presetLabel(p)}. ${sound}${rank ? `. Smart match ${rank}` : ""}${selected ? ". Current goal" : ""}`}
+                  data-preset={p.id} onClick={() => onPick(p.id)} title={`${presetLabel(p)} · ${sound}`}
                   className={`flex h-7 w-full cursor-pointer items-center gap-2 rounded-[2px] px-2 text-left text-[13px] outline-none hover:bg-[var(--surface-hover)] focus-visible:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-[var(--accent)] ${selected ? "text-[var(--accent)]" : "text-[var(--foreground)]"}`}>
                   {group.ranked && <span className="w-4 shrink-0 text-right font-mono text-[10px] tabular-nums text-[var(--muted)]">{i + 1}</span>}
                   <span className="min-w-0 truncate">{group.ranked ? presetLabel(p) : p.name}</span>
-                  {selected && <span className="ml-auto shrink-0 font-mono text-[10px] tracking-[0.08em]">CURRENT</span>}
+                  {!group.ranked && rank > 0 && <span className="shrink-0 font-mono text-[10px] text-[var(--muted)]">SMART {rank}</span>}
+                  {selected && <span className="shrink-0 font-mono text-[10px] tracking-[0.08em]">CURRENT</span>}
+                  <span className="ml-auto shrink-0 text-[12px] text-[var(--muted)]">{sound}</span>
                 </button>
               );
             })}

@@ -351,3 +351,98 @@ TEST ("sound: host delay and actual impulse alignment retain the original sample
             CHECK (std::max_element (left.begin(), left.end()) - left.begin() == 100 + out.latency);
         }
 }
+
+TEST ("sound: sub crests down to 25 Hz stay linked across zero crossings")
+{
+    const auto s = lab::isolated();
+    const double amplitude = lab::inputPeak (6, 0, s.ceilingDb);
+    for (int hz : { 44100, 48000, 96000 })
+        for (int f : { 25, 30, 35, 50 })
+        {
+            const auto out = lab::process (test::sine (f, amplitude, 2, hz), s, hz);
+            NEAR (out.meters.limitGrDb, 6, 0.05);
+            CHECK (lab::residualDb (out, hz, f) < -110);
+            if (hz == lab::rate)
+                CHECK (lab::onsetHarmonics (out, f) < (f == 50 ? -30.3 : -26.5));
+        }
+}
+
+TEST ("sound: linked sub level recovers within 0.65 dB by 100 ms after a hard kick")
+{
+    const auto beat = lab::beatMetrics (9);
+    NEAR (beat.gr, 9.0, 0.05);
+    CHECK (beat.at100 > -0.65 && beat.at100 <= 0);
+    CHECK (lab::beatMetrics (6).at100 > -0.30);
+}
+
+TEST ("sound: the presence bell leaves quiet tones alone and ignores bass cycles")
+{
+    auto s = lab::isolated (0.58);
+    for (double bass : { 0., 0.28, 0.45 })
+    {
+        const auto quiet = lab::presenceMetrics (s, bass, 0.1);
+        const auto middle = lab::presenceMetrics (s, bass, 0.2);
+        const auto loud = lab::presenceMetrics (s, bass, 0.28);
+        NEAR (quiet.gain, 0, 0.01);
+        NEAR (middle.gain, -0.49, 0.03);
+        NEAR (loud.gain, -1.5, 0.01);
+        for (auto v : { quiet, middle, loud })
+        {
+            CHECK (v.sidebands < -100);
+            CHECK (v.gr < 0.01);
+        }
+    }
+    s.eqMix = 0.5;
+    NEAR (lab::presenceMetrics (s, 0.28, 0.28).gain, -0.75, 0.01);
+    s.eqMix = 0;
+    NEAR (lab::presenceMetrics (s, 0.28, 0.28).gain, 0, 0.01);
+    s.eqMix = 1;
+    s.eqOn = false;
+    NEAR (lab::presenceMetrics (s, 0.28, 0.28).gain, 0, 0.01);
+    s.eqOn = true;
+    s.limitOn = false;
+    NEAR (lab::presenceMetrics (s, 0.28, 0.28).gain, 0, 0.01);
+}
+
+TEST ("sound: the presence detector compares both channels to the midrange and stays before the ceiling")
+{
+    const auto s = lab::isolated (0.58);
+    auto signal = test::sine (4200, 0.4, 3, lab::rate);
+    signal.right = test::sine (1000, 0.75, 3, lab::rate).right;
+    const auto out = lab::process (std::move (signal), s);
+    // The carrier on its own would ask for the full cut. The other channel
+    // supplies enough midrange to put the pair below the target ratio.
+    NEAR (lab::powerDb (lab::binPower (out.audio.left.data() + 2 * lab::rate, lab::rate, 4200) / 0.08), 0, 0.01);
+    for (int hz : { 44100, 48000, 96000 })
+        CHECK (lab::ceilingMargin (hz, 0.58) < -0.15);
+    CHECK (lab::distortion (9, 0, 0.58).imd < -95);
+    CHECK (lab::alias (44100, 5903, 0.58).db < -95);
+}
+
+TEST ("sound: the presence bell keeps timing and recovery across host block boundaries")
+{
+    const auto s = lab::isolated (0.58);
+    auto x = test::sine (4200, 0.35, 2, lab::rate);
+    for (int i = lab::rate; i < x.size(); ++i)
+        x.right[(size_t) i] = x.left[(size_t) i] *= 0.2f;
+    MasterChain a, b;
+    a.prepare (lab::rate, 1024);
+    b.prepare (lab::rate, 1024);
+    a.snapTo (s);
+    b.snapTo (s);
+    CHECK (a.latency() == 127);
+    const auto first = run (a, x, s, 64);
+    const auto second = run (b, x, s, 517);
+    double worst = 0;
+    for (int i = 0; i < x.size(); ++i)
+        worst = std::max (worst, (double) std::abs (first.left[(size_t) i] - second.left[(size_t) i]));
+    CHECK (worst < 1e-5);
+    const auto gain = [&] (int ms)
+    {
+        const int start = ms * lab::rate / 1000, n = lab::rate / 50;
+        return lab::powerDb (lab::meanSquare (first.left.data() + start + a.latency(), n)
+                             / lab::meanSquare (x.left.data() + start, n));
+    };
+    NEAR (gain (900), -1.5, 0.01);
+    NEAR (gain (1450), 0, 0.01);
+}

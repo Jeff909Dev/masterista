@@ -39,8 +39,8 @@
   --border: #26262b;
   --border-hi: rgba(255, 255, 255, .07);
   --border-accent: rgba(245, 158, 11, 0.3);
-  --muted: #8b8b93;
-  --muted-foreground: #6b6b73;
+  --muted: #9e9ea7;
+  --muted-foreground: #85858e;
   --stp-radius-sm: 2px;
   --stp-radius: 2px;
   --stp-radius-lg: 4px;
@@ -56,13 +56,11 @@
   --dfx-header-grad: linear-gradient(180deg, #19191c, #141416);
   /* Window background of MOCKUP_TPL `.relief .plugin`. */
   --dfx-window-grad: linear-gradient(180deg, #101012, #0d0d0f);
-  /* Disabled controls: explicit zinc-500, never opacity (4,35:1 on black). */
-  --dfx-disabled: #71717a;
+  --dfx-disabled: #93939d;
   /* A toggle that is on: raised a step lighter, white text. Never amber. */
   --dfx-on-grad: linear-gradient(180deg, #34343b, #26262b);
 
-  /* Masterista: the music on the display black. Output teal and input grey-blue are Effectista's
-     SIDE_TONES; the goal's tonal range is a slate band; warnings use the family's meter red. */
+  /* Output follows the monitored signal. Input always represents the original mix. */
   --mst-out: #2fc6b4;
   --mst-out-body: #7ad9cd;
   --mst-in: #8e97ab;
@@ -72,6 +70,11 @@
   --mst-ok: #2fc6b4;
   --mst-grid: #1a1a1e;
   --mst-grid-hi: #24242a;
+}
+
+[data-monitor="mix"] {
+  --mst-out: var(--mst-in);
+  --mst-out-body: #c4cde0;
 }
 
 /* Base rules live in a layer: unlayered CSS would beat every Tailwind utility. */
@@ -145,30 +148,9 @@
   }
 }
 
-/* WebKit can pause a background window on the first frame. Keep the panel opaque throughout. */
-@keyframes rise-in {
-  from {
-    transform: translateY(4px);
-  }
-  to {
-    transform: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation: none !important;
-    transition-duration: 0.01ms !important;
-    transition-delay: 0ms !important;
-    scroll-behavior: auto !important;
-  }
-}
-
 .analysis-panel {
   display: grid;
-  grid-template: "action" auto "status" auto "delta" auto "readings" auto "checks" auto / minmax(0, 1fr);
+  grid-template: "action" 40px "status" 18px "delta" 30px "readings" auto "checks" 16px / minmax(0, 1fr);
   align-items: center;
   row-gap: 4px;
 }
@@ -179,9 +161,9 @@
 .analysis-readings { grid-area: readings; }
 .analysis-checks { grid-area: checks; }
 
-@media (min-width: 1000px) {
+@media (min-width: 1040px) {
   .analysis-panel {
-    grid-template: "action readings" auto "status readings" auto "delta checks" auto / minmax(280px, 0.8fr) minmax(0, 1fr);
+    grid-template: "action readings" 40px "status readings" 36px "delta checks" 30px / minmax(340px, 0.8fr) minmax(0, 1fr);
     gap: 8px 24px;
   }
 }

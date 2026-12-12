@@ -14,10 +14,15 @@ using namespace mst;
 constexpr int rate = 48000;
 constexpr double tau = 2 * std::numbers::pi;
 
-inline ChainSettings isolated()
+inline ChainSettings isolated (double presenceRatio = 0)
 {
     ChainSettings s;
-    s.eqOn = s.punchOn = s.glueOn = s.stereoOn = false;
+    s.punchOn = s.glueOn = s.stereoOn = false;
+    s.eqOn = presenceRatio > 0;
+    s.presenceRatio = presenceRatio;
+    if (s.eqOn)
+        for (auto& band : s.bands)
+            band.on = false;
     s.ceilingDb = -1;
     return s;
 }
@@ -90,6 +95,19 @@ inline double residualDb (const Result& out, int hz, int f, bool excludeHarmonic
     return powerDb (rest / (hz * binPower (x, hz, f)));
 }
 
+// First 200 ms of a bass note, before the slow envelope has settled. The note
+// must span a whole number of cycles. Project bin numbers on this shorter window.
+inline double onsetHarmonics (const Result& out, int frequency)
+{
+    const float* start = out.audio.left.data() + out.latency;
+    constexpr int n = rate / 5;
+    const int bin = frequency / 5;
+    double harmonics = 0;
+    for (int h = 2; h <= 5; ++h)
+        harmonics += binPower (start, n, h * bin);
+    return powerDb (harmonics / binPower (start, n, bin));
+}
+
 inline double smpteDb (const Result& out)
 {
     const auto* x = out.audio.left.data() + out.audio.size() - rate;
@@ -110,9 +128,9 @@ inline double inputPeak (double gr, double drive, double ceiling)
 
 struct Distortion { double bass, mid, imd, grBass, grMid, grImd; };
 
-inline Distortion distortion (double gr, double drive)
+inline Distortion distortion (double gr, double drive, double ratio = 0)
 {
-    auto s = isolated();
+    auto s = isolated (ratio);
     s.ceilingDb = -3;
     s.drive = drive;
     const double amplitude = inputPeak (gr, drive, s.ceilingDb);
@@ -131,9 +149,9 @@ inline Distortion distortion (double gr, double drive)
 
 struct Alias { double db, gr; };
 
-inline Alias alias (int hz, int frequency)
+inline Alias alias (int hz, int frequency, double ratio = 0)
 {
-    auto s = isolated();
+    auto s = isolated (ratio);
     s.drive = 1;
     s.ceilingDb = 0;
     auto tone = test::sine (frequency, 1.95, 2, hz);
@@ -158,9 +176,9 @@ inline test::Stereo beat (double peak)
 
 struct BeatMetrics { double swing, at100, gr, psr, st; };
 
-inline BeatMetrics beatMetrics (double gr)
+inline BeatMetrics beatMetrics (double gr, double ratio = 0)
 {
-    auto s = isolated();
+    auto s = isolated (ratio);
     // The swept kick reaches 98% of its envelope on its first crest.
     const double peak = fromDb (s.ceilingDb - 0.05 + gr) / 0.981;
     const auto out = process (beat (peak), s);
@@ -212,9 +230,9 @@ inline Dynamics dynamics (bool punch)
 
 // Independent 16-phase, 97-tap Blackman-windowed sinc. Measure both sustained ISP and
 // burst edges. The production meter and its detector use a much shorter interpolator.
-inline double ceilingMargin (int hz)
+inline double ceilingMargin (int hz, double ratio = 0)
 {
-    auto s = isolated();
+    auto s = isolated (ratio);
     s.gainDb = 12;
     auto x = test::sine (1000, 0.9, 0.36, hz);
     constexpr std::array<double, 3> fractions { 0.25, 0.375, 0.45 };
@@ -251,10 +269,29 @@ inline double ceilingMargin (int hz)
     return toDb (peak) - s.ceilingDb;
 }
 
+struct PresenceMetrics { double gain, sidebands, gr; };
+
+// Hold the carrier under the limiter. A level gate that follows individual
+// bass cycles paints sidebands on it even when the limiter does no work.
+inline PresenceMetrics presenceMetrics (const ChainSettings& s, double bass, double carrier)
+{
+    auto x = test::sine (50, bass, 3, rate);
+    for (int i = 0; i < x.size(); ++i)
+        x.right[(size_t) i] = x.left[(size_t) i] += (float) (carrier * std::sin (tau * 4200 * i / rate));
+    const auto out = process (std::move (x), s);
+    const auto* signal = out.audio.left.data() + 2 * rate;
+    const double fundamental = binPower (signal, rate, 4200);
+    double other = 0;
+    for (int k = 1; k <= 5; ++k)
+        other += binPower (signal, rate, 4200 - k * 50) + binPower (signal, rate, 4200 + k * 50);
+    return { powerDb (2 * fundamental / (carrier * carrier)), powerDb (other / fundamental), out.meters.limitGrDb };
+}
+
 inline double realtimeFactor()
 {
     auto s = isolated();
     s.eqOn = s.glueOn = s.punchOn = s.stereoOn = true;
+    s.presenceRatio = 0.58;
     const std::array<double, kEqBands> freqs { 25, 100, 300, 800, 2300, 5200, 10500 };
     for (size_t i = 0; i < freqs.size(); ++i)
         s.bands[i] = { true, freqs[i], i % 2 ? 1.5 : -1.5, 0.8 };

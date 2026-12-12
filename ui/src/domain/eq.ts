@@ -80,6 +80,13 @@ export const F_MAX = 20000;
 export const xOfFreq = (f: number, width: number) => (Math.log(f / F_MIN) / Math.log(F_MAX / F_MIN)) * width;
 export const freqOfX = (x: number, width: number) => F_MIN * (F_MAX / F_MIN) ** Math.min(1, Math.max(0, x / width));
 
+/** A wheel notch must advance at least one whole Hz, even at the bottom of the log scale. */
+export function nudgeLogFrequency(logHz: number, steps: number) {
+  const hz = Math.round(10 ** logHz);
+  const step = Math.max(1, Math.round(hz * (10 ** 0.001 - 1)));
+  return Math.log10(Math.min(F_MAX, Math.max(F_MIN, hz + steps * step)));
+}
+
 /** Linear interpolation of a curve given on `freqs` (ascending) at `f`, in log frequency. */
 export function curveAt(freqs: readonly number[], values: readonly number[], f: number): number {
   if (f <= (freqs[0] ?? 0)) return values[0] ?? 0;

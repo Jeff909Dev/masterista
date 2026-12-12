@@ -21,7 +21,7 @@ const START = arcFor(MIN, MIN, MAX).pointerDeg;
  * (input grey-blue), the white mark the goal and the small notch the loudest moment so far.
  * Drawn from the 30 Hz meters straight into the SVG: no React render per frame.
  */
-export function LoudnessDial({ goal, comparing }: { goal: number; comparing: boolean }) {
+export function LoudnessDial({ goal, source }: { goal: number; source: string }) {
   const { meters } = useEngine();
   const outArc = useRef<SVGPathElement>(null);
   const inArc = useRef<SVGPathElement>(null);
@@ -44,8 +44,10 @@ export function LoudnessDial({ goal, comparing }: { goal: number; comparing: boo
       maxMark.current.setAttribute("y2", String(b.y));
       maxMark.current.style.display = show ? "" : "none";
     }
-    if (value.current) value.current.textContent = level(out);
-    if (peak.current) peak.current.textContent = level(m.output.truePeak, 1, -95);
+    const loudness = level(out);
+    const truePeak = level(m.output.truePeak, 1, -95);
+    if (value.current && value.current.textContent !== loudness) value.current.textContent = loudness;
+    if (peak.current && peak.current.textContent !== truePeak) peak.current.textContent = truePeak;
   });
 
   const g0 = polarToCartesian(C, C, OUTER - 9, angleOf(goal));
@@ -53,7 +55,7 @@ export function LoudnessDial({ goal, comparing }: { goal: number; comparing: boo
   const ticks = [-24, -21, -18, -15, -12, -9, -6, -3];
 
   return (
-    <div className="relative shrink-0" style={{ width: SIZE, height: SIZE }} title={`Short-term loudness (LUFS). Outer ring: ${comparing ? "level-matched mix" : "master"}. Inner ring: original mix. White mark: goal.`}>
+    <div className="relative shrink-0" style={{ width: SIZE, height: SIZE }} role="group" aria-label="Live output" title={`Outer ring shows the ${source.toLowerCase()} over the last 3 seconds. Inner ring shows the input. White mark shows the goal.`}>
       <svg width={SIZE} height={SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`} aria-hidden="true" className="absolute inset-0">
         <circle cx={C} cy={C} r={C - 1} fill="var(--display)" stroke="#000" strokeWidth={1} />
         <circle cx={C} cy={C} r={C - 2} fill="none" stroke="rgba(255,255,255,.05)" strokeWidth={1} />
@@ -70,11 +72,12 @@ export function LoudnessDial({ goal, comparing }: { goal: number; comparing: boo
         <line x1={g0.x} y1={g0.y} x2={g1.x} y2={g1.y} stroke="#ffffff" strokeWidth={2.5} strokeLinecap="round" />
       </svg>
       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+        <span className="font-mono text-[11px] font-semibold tracking-[0.12em]">{source}</span>
         <span ref={value} className="text-[40px] leading-none font-semibold tabular-nums tracking-[-0.02em] text-[var(--foreground)]">
           {"—"}
         </span>
-        <span className="mt-1.5 font-mono text-[10px] tracking-[0.14em] text-[var(--muted)]">LUFS SHORT-TERM</span>
-        <span className="mt-2 font-mono text-[11px] tabular-nums tracking-[0.06em] text-[var(--foreground)]">
+        <span className="mt-1 font-mono text-[10px] tracking-[0.12em] text-[var(--muted)]">LUFS · LAST 3 s</span>
+        <span className="mt-1 font-mono text-[11px] tabular-nums tracking-[0.06em] text-[var(--foreground)]">
           GOAL {level(goal, 0)}
         </span>
         <span className="font-mono text-[10px] tabular-nums tracking-[0.06em] text-[var(--muted)]">

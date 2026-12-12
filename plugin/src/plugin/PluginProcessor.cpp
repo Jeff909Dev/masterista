@@ -145,7 +145,7 @@ void MasteristaProcessor::processChunk (float* l, float* r, int n)
     std::copy_n (r, n, dryR.data());
 
     // The master.
-    const auto settings = st.params.read (st.glueRef.load (std::memory_order_relaxed));
+    const auto settings = st.current();
     mst::ChainMeters m;
     chain.process (l, r, n, settings, m);
 

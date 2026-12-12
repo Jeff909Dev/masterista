@@ -25,8 +25,13 @@ export type MockOptions = {
   playing: boolean;
   preset: string;
   compare: boolean;
+  rejectCompare?: boolean;
   hotMix?: boolean;
   unreadableReference?: boolean;
+  silent?: boolean;
+  standalone?: boolean;
+  matching?: boolean;
+  missed?: boolean;
   /** Freeze time at this many seconds: the screenshots are the same every run. */
   frozen: number | null;
 };
@@ -38,8 +43,13 @@ export function mockOptionsFromSearch(search: string): MockOptions {
     playing: q.get("playing") !== "0",
     preset: q.get("preset") ?? "house/warm-deep",
     compare: q.get("compare") === "1",
+    rejectCompare: q.get("compare") === "reject",
     hotMix: q.get("mix") === "hot",
     unreadableReference: q.get("reference") === "unreadable",
+    silent: q.get("signal") === "silent",
+    standalone: q.get("standalone") === "1",
+    matching: q.get("match") === "pending",
+    missed: q.get("match") === "missed",
     frozen: q.has("t") ? Number(q.get("t")) : null,
   };
 }
@@ -82,15 +92,19 @@ export function createMockEngine(options: MockOptions): Engine {
   let slot: "a" | "b" = "a";
   const slots: Record<"a" | "b", Record<string, number> | null> = { a: null, b: null };
   let compare = options.compare;
-  let playing = options.playing;
+  let transport = options.playing;
+  let playing = transport && !options.silent;
   let glueRef = -12;
   let t = options.frozen ?? 0;
   let maxOut = -70;
   let maxIn = -70;
-  const past: { params: Record<string, number>; presetId: string }[] = [];
-  const future: { params: Record<string, number>; presetId: string }[] = [];
+  // Match PluginState's parameter snapshots. The capture and reference file live outside history.
+  const snapshot = () => ({ params: { ...params }, presetId, modified, glueRef });
+  const past: ReturnType<typeof snapshot>[] = [];
+  const future: ReturnType<typeof snapshot>[] = [];
   const remember = () => {
-    past.push({ params: { ...params }, presetId });
+    past.push(snapshot());
+    if (past.length > 64) past.shift();
     future.length = 0;
   };
   let reference: MockPreset | null = null;
@@ -114,8 +128,10 @@ export function createMockEngine(options: MockOptions): Engine {
       analysis: {
         phase,
         progress: phase === "listening" ? heard / ANALYSIS_SECONDS : phase === "solving" ? 0.5 : 0,
-        waiting: phase === "listening" && !playing ? "Press play in your DAW" : null,
-        matching: false,
+        waiting: phase === "listening" && !playing
+          ? transport ? "No signal. Check that audio reaches the master bus." : options.standalone ? "Press play to start the demo loop." : "Press play in your DAW"
+          : null,
+        matching: !!options.matching,
         result,
       },
       target: { tone: p.tone, tolerance: THIRDS.map((_, i) => tolerance(i)), side: p.side },
@@ -126,8 +142,8 @@ export function createMockEngine(options: MockOptions): Engine {
       glueRef,
       latencyMs: 1.79,
       sampleRate: 48000,
-      standalone: false,
-      playing,
+      standalone: !!options.standalone,
+      playing: transport,
       history: { canUndo: past.length > 0, canRedo: future.length > 0 },
       reference: reference?.name ?? null,
       notice,
@@ -180,9 +196,9 @@ export function createMockEngine(options: MockOptions): Engine {
 
   function solve() {
     if (!result) return;
-    const g = goal();
+    const g = goal() - (options.missed ? 1.5 : 0);
     params["limit.gain"] = Math.round((g - mixReadings.maxShortTerm + 1.9) * 100) / 100;
-    result = { ...result, master: { maxShortTerm: g, reached: true }, louderDb: Math.round((g - mixReadings.maxShortTerm) * 10) / 10 };
+    result = { ...result, master: { maxShortTerm: g, reached: !options.missed }, louderDb: Math.round((g - mixReadings.maxShortTerm) * 10) / 10 };
   }
 
   function analyse() {
@@ -215,6 +231,7 @@ export function createMockEngine(options: MockOptions): Engine {
       }
       pushState();
     } else if (phase === "solving" && --solvingTicks <= 0) {
+      remember();
       analyse();
       phase = "ready";
       pushState();
@@ -230,15 +247,15 @@ export function createMockEngine(options: MockOptions): Engine {
     const inM = playing ? inST + 1.6 * noise(1) : -70;
     const glueGr = playing && (params["glue.on"] ?? 1) >= 0.5 ? (params["glue.amount"] ?? 0) * (1.6 + 1.2 * Math.abs(Math.sin(t * 3.1))) : 0;
     const limitGr = playing && limitOn ? Math.max(0, gainDb - 6.5) * (0.7 + 0.5 * Math.abs(Math.sin(t * 4.3))) : 0;
-    const solvedST = result ? goal() - 0.9 + 0.7 * Math.sin(t * 0.7) : inST + (limitOn ? gainDb : 0) - glueGr * 0.6 - limitGr * 0.8 + 0.4;
+    const solvedST = result ? result.master.maxShortTerm - 0.9 + 0.7 * Math.sin(t * 0.7) : inST + (limitOn ? gainDb : 0) - glueGr * 0.6 - limitGr * 0.8 + 0.4;
     const outST = playing ? (compare ? inST + (result?.louderDb ?? 0) : solvedST) : -70;
     const outM = playing ? outST + 1.3 * noise(2) : -70;
     maxIn = Math.max(maxIn, inST);
-    maxOut = Math.max(maxOut, result && !compare ? goal() : outST);
+    maxOut = Math.max(maxOut, playing && result && !compare ? result.master.maxShortTerm : outST);
     const ceiling = params["limit.ceiling"] ?? -1;
     const side = [1, 2, 3, 4].map((b, i) => {
       const s = params[`stereo.${b}`] ?? 0;
-      return (params["stereo.on"] ?? 1) >= 0.5 ? (s <= -12 ? -42 : (mixReadings.side[i] ?? -10) + s) : (mixReadings.side[i] ?? -10);
+      return !compare && (params["stereo.on"] ?? 1) >= 0.5 ? (s <= -12 ? -42 : (mixReadings.side[i] ?? -10) + s) : (mixReadings.side[i] ?? -10);
     });
     return {
       input: { momentary: inM, shortTerm: inST, integrated: playing ? mixReadings.integrated : -70, truePeak: playing ? mixReadings.truePeak : -96, maxShortTerm: maxIn },
@@ -260,7 +277,7 @@ export function createMockEngine(options: MockOptions): Engine {
     const gain = (params["limit.on"] ?? 1) >= 0.5 ? (params["limit.gain"] ?? 0) - 5 : 0;
     const base = (f: number) => curveAt(THIRDS, MIX_TONE, f) - 30 + (f > 16000 ? -6 * Math.log2(f / 16000) : 0);
     const inputAvg = DISPLAY_FREQS.map((f) => (playing ? base(f) : -120));
-    const outputAvg = DISPLAY_FREQS.map((f) => (playing ? base(f) + (compare ? 0 : eqResponseDb(bands, mix, eqOn, f) + gain) : -120));
+    const outputAvg = DISPLAY_FREQS.map((f) => (playing ? base(f) + (compare ? result?.louderDb ?? 0 : eqResponseDb(bands, mix, eqOn, f) + gain) : -120));
     const output = outputAvg.map((v, i) => (playing ? v + 1.6 * Math.sin(t * 6 + i * 0.35) + 0.8 * Math.sin(t * 2.1 + i * 0.9) - 0.8 : -120));
     const scope: number[] = [];
     for (let i = 0; i < 128; i++) {
@@ -282,7 +299,7 @@ export function createMockEngine(options: MockOptions): Engine {
         if (!(cmd.id in params)) return { ok: false, error: `Unknown parameter ${cmd.id}` };
         if (!gesture.has(cmd.id)) remember();
         params[cmd.id] = cmd.value;
-        if (cmd.id !== "limit.gain") modified = true;
+        modified = true;
         if (cmd.id === "limit.target") solve();
         break;
       case "param.gesture":
@@ -326,19 +343,21 @@ export function createMockEngine(options: MockOptions): Engine {
         slots[slot === "a" ? "b" : "a"] = { ...params };
         break;
       case "compare.set":
+        if (options.rejectCompare) return { ok: false, error: "Comparison unavailable" };
         compare = cmd.on;
         break;
       case "meters.reset":
         maxIn = maxOut = -70;
         break;
       case "transport.setPlaying":
-        playing = cmd.playing;
+        transport = cmd.playing;
+        playing = transport && !options.silent;
         break;
       case "reference.choose":
       case "reference.file": {
         if (unreadableReference) {
           unreadableReference = false;
-          notice = "Couldn’t read this reference. Choose another audio file.";
+          notice = "That file could not be read as a song (WAV, AIFF, FLAC or MP3, 6 s or longer)";
           break;
         }
         notice = null;
@@ -357,9 +376,11 @@ export function createMockEngine(options: MockOptions): Engine {
         const to = cmd.type === "history.undo" ? future : past;
         const back = from.pop();
         if (back) {
-          to.push({ params: { ...params }, presetId });
+          to.push(snapshot());
           Object.assign(params, back.params);
           presetId = back.presetId;
+          modified = back.modified;
+          glueRef = back.glueRef;
         }
         break;
       }

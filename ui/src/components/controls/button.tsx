@@ -71,7 +71,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       aria-pressed={ariaPressed}
       style={{ ...base, ...style }}
       className={`inline-flex shrink-0 select-none items-center justify-center gap-1.5 rounded-[var(--stp-radius-sm)] font-semibold outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F59E0B] ${
-        disabled ? "cursor-not-allowed" : "cursor-pointer transition-[filter] duration-150 hover:brightness-110 active:brightness-95"
+        disabled ? "cursor-not-allowed" : "cursor-pointer hover:brightness-110 active:brightness-95"
       } ${variant === "icon" ? ICON_SIZE[size] : SIZE[size]} ${className}`}
     >
       {children}

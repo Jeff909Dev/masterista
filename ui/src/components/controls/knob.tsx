@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { dragPhase } from "../../domain/drag-phase";
 import { arcFor, describeArc, polarToCartesian, quantize, TRACK } from "./knob-geometry";
+import { useDragCapture } from "./use-drag-capture";
 
 /**
  * Stepista 2.0.2 knob (Dirección 3, MOCKUP_TPL `.dial`/`.ring`/`.disc`):
@@ -39,6 +40,7 @@ type KnobProps = {
   wheel?: boolean;
   /** Why the knob does not sound now, such as "SC is off": it dims, says so in its tooltip and keeps turning. */
   inactive?: string;
+  disabled?: boolean;
   /** What else the tooltip says, after the value. */
   hint?: string;
   /** The host parameter it sets, as data-param: the controls check finds every parameter by it. */
@@ -73,11 +75,12 @@ export function Knob({
   layout = "stack",
   wheel = true,
   inactive,
+  disabled = false,
   hint,
   param,
 }: KnobProps) {
   const dialRef = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ startY: number; startValue: number } | null>(null);
+  const drag = useRef<{ y: number; value: number } | null>(null);
   // A bare dial has no room for its value at rest: it shows it while dragged, and a moment after any change.
   const [valueShown, setValueShown] = useState(false);
   const hideValue = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -102,7 +105,7 @@ export function Knob({
 
   useEffect(() => {
     const el = dialRef.current;
-    if (!el || !wheel) return;
+    if (!el || !wheel || disabled) return;
     let gestureEnd: ReturnType<typeof setTimeout> | null = null;
     const endGesture = () => {
       gestureEnd = null;
@@ -126,7 +129,7 @@ export function Knob({
         endGesture();
       }
     };
-  }, [wheel]);
+  }, [wheel, disabled]);
 
   useEffect(
     () => () => {
@@ -137,41 +140,42 @@ export function Knob({
 
   // Stepista U4-4: Pointer Events + setPointerCapture, never window mousemove/mouseup,
   // so a lost mouseup (the host steals focus) cannot leave the knob glued to the cursor.
-  const endDrag = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
-    if (!drag.current) return;
+  const capture = useDragCapture(() => {
     drag.current = null;
     showValue(true);
     onGestureEnd?.();
-  };
+  });
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (disabled || !capture.begin(e)) return;
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { startY: e.clientY, startValue: value };
+    drag.current = { y: e.clientY, value };
     showValue(false);
   };
 
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     const phase = dragPhase("move", e.button, drag.current !== null);
-    if (phase === "end") return endDrag(e);
+    if (phase === "end") return capture.end(e);
     if (phase === "down") return onPointerDown(e);
-    if (!drag.current) return;
+    if (!drag.current || !capture.owns(e)) return;
     const pixelsForFullRange = e.shiftKey ? 600 : 150;
-    const delta = ((drag.current.startY - e.clientY) / pixelsForFullRange) * range;
-    const next = snap(drag.current.startValue + delta);
+    // Shift changes sensitivity from this point without rescaling the whole drag.
+    const delta = ((drag.current.y - e.clientY) / pixelsForFullRange) * range;
+    drag.current.y = e.clientY;
+    drag.current.value = Math.max(min, Math.min(max, drag.current.value + delta));
+    const next = snap(drag.current.value);
     if (next !== value) onChange(next);
   };
 
   const onDoubleClick = () => {
-    if (defaultValue === undefined) return;
+    if (disabled || defaultValue === undefined) return;
     onChange(Math.max(min, Math.min(max, defaultValue)));
     showValue(true);
     onGestureEnd?.();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (disabled || e.ctrlKey || e.metaKey || e.altKey) return;
     const steps = KEY_STEPS[e.key];
     let next: number;
     if (e.key === "Home") next = min;
@@ -204,7 +208,7 @@ export function Knob({
   const showInside = valueInside;
   // At 40 px the disc is 32 px and five characters of 11 px mono ("HP1k2", "−12.0") are 33: a tighter
   // tracking keeps them inside at the same size.
-  const insideFont = d >= 46 ? "text-[12px]" : d >= 40 ? "text-[11px] tracking-[-0.05em]" : "text-[10px]";
+  const insideFont = d >= 64 ? "text-[15px]" : d >= 46 ? "text-[13px]" : d >= 40 ? "text-[11px] tracking-[-0.04em]" : "text-[10px]";
   // Inactive, the marks that read as the value step down to the disabled grey; the knob still turns.
   const ink = inactive ? "var(--dfx-disabled)" : "var(--foreground)";
 
@@ -212,7 +216,10 @@ export function Knob({
     <div
       ref={dialRef}
       role="slider"
-      tabIndex={0}
+      tabIndex={disabled ? -1 : 0}
+      aria-disabled={disabled}
+      aria-orientation="vertical"
+      aria-description={[inactive, hint].filter(Boolean).join(". ") || undefined}
       aria-label={ariaLabel ?? label}
       aria-valuemin={min}
       aria-valuemax={max}
@@ -221,17 +228,16 @@ export function Knob({
       title={`${ariaLabel ?? label}: ${fullText}${hint ? `. ${hint}` : ""}${inactive ? `. ${inactive}` : ""}`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
+      {...capture.handlers}
       onDoubleClick={onDoubleClick}
       onKeyDown={onKeyDown}
       data-knob={label.toLowerCase()}
       data-param={param}
-      className="relative shrink-0 cursor-grab rounded-full outline-none active:cursor-grabbing hover:[--stp-knob-track:var(--stp-knob-track-hover)] focus-visible:ring-2 focus-visible:ring-[#F59E0B]/60 focus-visible:[--stp-knob-track:var(--stp-knob-track-hover)]"
-      style={{ width: d, height: d, touchAction: "none", ["--stp-knob-track" as string]: "var(--border)" }}
+      className="relative shrink-0 cursor-grab rounded-full outline-none active:cursor-grabbing aria-disabled:cursor-not-allowed hover:[--stp-knob-track:var(--stp-knob-track-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-[var(--accent)] focus-visible:[--stp-knob-track:var(--stp-knob-track-hover)]"
+      style={{ width: d, height: d, touchAction: "none" }}
     >
       <svg width={d} height={d} viewBox={`0 0 ${d} ${d}`} aria-hidden="true" className="absolute inset-0">
-        <path d={trackPath} fill="none" stroke="var(--stp-knob-track)" strokeWidth={ringStroke} strokeLinecap="butt" />
+        <path d={trackPath} fill="none" stroke="var(--stp-knob-track, var(--border))" strokeWidth={ringStroke} strokeLinecap="butt" />
         {valuePath && <path d={valuePath} fill="none" stroke={ink} strokeWidth={ringStroke} strokeLinecap="butt" />}
       </svg>
       <div

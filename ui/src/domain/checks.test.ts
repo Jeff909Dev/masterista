@@ -41,6 +41,25 @@ const meters = (over: Partial<Meters["output"]> = {}, rest: Partial<Meters> = {}
 describe("checks", () => {
   it("judge nothing while nothing plays", () => {
     expect(runChecks(state(), null, null).every((c) => c.ok === null)).toBe(true);
+    expect(runChecks(state(), meters({ shortTerm: -70 }), null).every(c => c.ok === null)).toBe(true);
+    expect(runChecks(state(), meters(), DISPLAY_FREQS.map(() => -120)).find(c => c.id === "tone")?.ok).toBeNull();
+  });
+  it("withhold judgments on the last capture during a new capture or match", () => {
+    const s = state();
+    for (const phase of ["listening", "solving", "ready"] as const) {
+      s.analysis.phase = phase;
+      s.analysis.matching = phase === "ready";
+      expect(runChecks(s, meters(), null).every(c => c.ok === null)).toBe(true);
+    }
+  });
+  it("only suggest enabling true peak when it is off", () => {
+    const s = state();
+    const detail = () => runChecks(s, meters({ truePeak: 1 }), null).find(c => c.id === "peaks")?.detail;
+    expect(detail()).not.toContain("Enable TRUE PEAK");
+    s.params["limit.tp"] = 0;
+    expect(detail()).toContain("Enable TRUE PEAK");
+    s.params["limit.on"] = 0;
+    expect(detail()).toContain("Enable LIMIT");
   });
   it("wait for a captured master and suspend checks during matched bypass", () => {
     const captured = state();

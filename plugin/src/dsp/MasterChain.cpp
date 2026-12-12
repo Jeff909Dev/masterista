@@ -45,6 +45,93 @@ namespace
 
     double coeffFor (double sampleRate, double ms) { return std::exp (-1.0 / (sampleRate * ms * 0.001)); }
 
+    // A linked bell made by subtracting a fraction of a unity-peak band-pass.
+    // Two stages of power smoothing keep bass ripple out of the side chain.
+    struct PresenceBand
+    {
+        struct Detector
+        {
+            std::array<Svf, 2> filters {};
+            double first = 0, second = 0;
+
+            void prepare (double freq, double q, double rate)
+            {
+                for (auto& f : filters)
+                {
+                    f.set (BandType::bell, freq, 0, q, rate);
+                    f.m0 = 0;
+                    f.m1 = 1 / q;
+                }
+            }
+
+            void reset()
+            {
+                for (auto& f : filters)
+                    f.reset();
+                first = second = 0;
+            }
+
+            double update (double& l, double& r, double weight) noexcept
+            {
+                l = filters[0].process (l);
+                r = filters[1].process (r);
+                first += weight * (l * l + r * r - first);
+                second += weight * (first - second);
+                return second;
+            }
+        };
+
+        Detector high, mid;
+        double step = 0, attack = 0, release = 0, reduction = 0;
+        bool running = false;
+
+        void prepare (double rate)
+        {
+            high.prepare (kPresenceHz, kPresenceQ, rate);
+            mid.prepare (kAnchorHz, kAnchorQ, rate);
+            step = 1 - coeffFor (rate, 22);
+            attack = coeffFor (rate, 5);
+            release = coeffFor (rate, 50);
+        }
+
+        void reset()
+        {
+            high.reset();
+            mid.reset();
+            reduction = 0;
+            running = false;
+        }
+
+        bool needed (bool armed) noexcept
+        {
+            if (armed)
+                running = true;
+            else if (running && reduction <= 1e-8)
+                reset(); // discard detector history once the release finishes
+            return running;
+        }
+
+        void process (float& l, float& r, double ratio, double amount) noexcept
+        {
+            double left = l, right = r, midL = l, midR = r;
+            const double bright = high.update (left, right, step);
+            const double anchor = mid.update (midL, midR, step);
+            // Floor the stereo midrange power at -13 dBFS, and the threshold
+            // at -16 dBFS even for goals with very little treble.
+            const double threshold = std::max (0.025, ratio * std::max (anchor, 0.05));
+            double request = 0;
+            if (amount > 0 && ratio > 0 && bright > threshold)
+                request = amount * std::min (1.5, 3.5 * std::log10 (bright / threshold));
+            reduction = request + (reduction - request) * (request > reduction ? attack : release);
+            if (reduction > 1e-8)
+            {
+                const double cut = 1 - fromDb (-reduction);
+                l = (float) (l - cut * left);
+                r = (float) (r - cut * right);
+            }
+        }
+    };
+
     /** A sliding minimum over the last `length` values, O(1) amortised, allocation-free after prepare. */
     struct SlidingMin
     {
@@ -165,6 +252,7 @@ struct MasterChain::Impl
     SlidingMin bodyHold, attackHold;
     BoxAverage box;
     double body = 1, fast = 1, bodyAttack = 0, bodyRelease = 0, fastRelease = 0;
+    PresenceBand presence;
     int lookahead = 1;
     Delay bypassDelayL, bypassDelayR;   // the limiter's path when LIMIT is off, so latency never moves
 
@@ -193,6 +281,7 @@ struct MasterChain::Impl
         for (auto& s : side)
             s.prepare (rate, 30);
         stereoMix.prepare (rate, 30);
+        presence.prepare (rate);
         gain.prepare (rate, 30);
         drive.prepare (rate, 30);
         ceiling.prepare (rate, 30);
@@ -219,7 +308,9 @@ struct MasterChain::Impl
         peakDelay = compactDetector ? TruePeak::kDelay : LimiterPeak::radius;
         peakKernel = LimiterPeak::makeKernel();
         lookahead = budget - osLatency - peakDelay;
-        bodyHold.prepare (lookahead + 1 + (int) std::lround (rate * 0.0125));
+        // Consecutive absolute crests are half a cycle apart. Bridge the gap
+        // down to 25 Hz without increasing the audio delay.
+        bodyHold.prepare (lookahead + 1 + (int) std::lround (rate * 0.020));
         attackHold.prepare (lookahead + 1);
         box.prepare (lookahead + 1);
         for (auto& d : limitDelay)
@@ -228,9 +319,11 @@ struct MasterChain::Impl
             d.prepare (peakDelay);
         bypassDelayL.prepare (lookahead + peakDelay);
         bypassDelayR.prepare (lookahead + peakDelay);
-        bodyAttack = coeffFor (rate, 40);
-        bodyRelease = coeffFor (rate, 80);
-        fastRelease = coeffFor (rate, 35);
+        // The longer hold covers sustained notes. Let go promptly once a
+        // kick decays so the following bass note sees less linked reduction.
+        bodyAttack = coeffFor (rate, 35);
+        bodyRelease = coeffFor (rate, 25);
+        fastRelease = coeffFor (rate, 30);
         scratchL.assign ((size_t) std::max (maxBlock, kChunk), 0.0f);
         scratchR.assign ((size_t) std::max (maxBlock, kChunk), 0.0f);
         reset();
@@ -268,12 +361,14 @@ struct MasterChain::Impl
         box.reset();
         attackHold.reset();
         body = fast = 1;
+        presence.reset();
     }
 
     static double sideGain (double db) { return db <= kSideMonoDb + 1e-6 ? 0.0 : std::pow (10.0, db / 20.0); }
 
     void snapTo (const ChainSettings& s)
     {
+        presence.reset();
         for (size_t b = 0; b < (size_t) kEqBands; ++b)
         {
             const auto& band = s.bands[b];
@@ -445,12 +540,19 @@ struct MasterChain::Impl
                 oversampling->processSamplesDown (block);
             }
 
+            // Detect after DRIVE. Reconstruct and limit the result below,
+            // keeping an untouched copy for the LIMIT bypass.
+            const double amount = s.eqOn && s.limitOn ? std::min (1.0, s.eqMix) : 0;
+            const bool detect = presence.needed (s.presenceRatio > 0 && rate >= 16000);
             // LIMIT: lookahead brickwall on the (true) peaks, instant attack, smooth release.
             for (int i = 0; i < m; ++i)
             {
                 const double lm = limitMix.next();
                 const double c = ceiling.next();
-                const float in0 = L[i], in1 = R[i];
+                const float by0 = bypassDelayL.push (L[i]), by1 = bypassDelayR.push (R[i]);
+                float in0 = L[i], in1 = R[i];
+                if (detect)
+                    presence.process (in0, in1, s.presenceRatio, amount);
                 // Align both detector modes to the same sample of audio.
                 const double truePk = compactDetector
                     ? std::max (shortPeak[0].push (in0), shortPeak[1].push (in1))
@@ -470,7 +572,6 @@ struct MasterChain::Impl
                 double y0 = d0 * g, y1 = d1 * g;
                 y0 = std::clamp (y0, -c, c);
                 y1 = std::clamp (y1, -c, c);
-                const float by0 = bypassDelayL.push (in0), by1 = bypassDelayR.push (in1);
                 L[i] = (float) (lm * y0 + (1 - lm) * by0);
                 R[i] = (float) (lm * y1 + (1 - lm) * by1);
                 if (lm == 1)

@@ -235,7 +235,7 @@ int runMasterCli (int argc, char** argv)
         const auto before = insideGoal (analyseSpectrum (song->audio.getReadPointer (0), song->audio.getReadPointer (1), song->audio.getNumSamples(), song->rate), *preset);
         const auto after = insideGoal (analyseSpectrum (out.getReadPointer (0), out.getReadPointer (1), out.getNumSamples(), song->rate), *preset);
         std::cout << file.getFileName() << ": balance inside the goal " << fixed (before, 0) << "% -> " << fixed (after, 0) << "%, " << fixed (m.maxShortTerm) << " LUFS ST max, " << fixed (m.integrated) << " integrated, "
-                  << fixed (m.truePeak) << " dBTP\n";
+                  << fixed (m.truePeak) << " dBTP, capture " << fixed (solved.achieved, 3) << " LUFS ST\n";
         leeme << index << ". " << familyName << " – " << preset->name << "  (" << file.getFileName() << ")\n"
               << "   Objetivo " << fixed (target, 0) << " LUFS · techo " << fixed (s.ceilingDb) << " dBTP · ganancia resuelta "
               << fixed (s.gainDb) << " dB · " << (solved.reached ? "objetivo alcanzado" : "no llega al objetivo") << "\n"
@@ -387,40 +387,77 @@ int runMeasureCli (int argc, char** argv)
     const std::string mode = argc > 2 ? argv[2] : "probes";
     if (mode == "song" && argc == 6)
         return measureSong (argv[3], argv[4], argv[5]);
+    if (mode == "thirds" && argc > 3)
+    {
+        std::cout << "file\tHz\tdB_vs_1k\tdB_vs_mids\n";
+        for (int i = 3; i < argc; ++i)
+        {
+            const auto song = readSong (juce::File::getCurrentWorkingDirectory().getChildFile (argv[i]));
+            if (! song)
+                return 2;
+            const auto& x = song->audio;
+            const auto spectrum = analyseSpectrum (x.getReadPointer (0), x.getReadPointer (1), x.getNumSamples(), song->rate);
+            if (! spectrum.valid)
+                return 2;
+            const auto tone = normalised (spectrum.total);
+            for (int t = 0; t < kThirds; ++t)
+                std::cout << i - 2 << '\t' << thirdCentre (t) << '\t' << tone[(size_t) t] - tone[17] << '\t' << tone[(size_t) t] << '\n';
+        }
+        return 0;
+    }
     if (mode == "cpu" && argc == 3)
     {
         std::cout << "realtime_factor\t" << lab::realtimeFactor() << '\n';
         return 0;
     }
-    if (mode != "probes" || argc > 3)
+    if ((mode != "probes" && mode != "presence") || argc > 3)
     {
-        std::cerr << "usage: --measure [probes | cpu | song <mix> <master> <goal>]\n";
+        std::cerr << "usage: --measure [probes | presence | cpu | thirds <files...> | song <mix> <master> <goal>]\n";
         return 2;
+    }
+    const double ratio = mode == "presence" ? 0.58 : 0;
+    if (ratio > 0)
+    {
+        std::cout << "ratio\tbass_peak\tcarrier_peak\tgain_4200\tsidebands_dBc\tGR\n";
+        for (double threshold : { 0., ratio })
+            for (double level : { 0.1, 0.2, 0.28 })
+            {
+                const auto p = lab::presenceMetrics (lab::isolated (threshold), 0.28, level);
+                std::cout << threshold << "\t0.280\t" << level << '\t' << p.gain << '\t' << p.sidebands << '\t' << p.gr << '\n';
+            }
     }
     std::cout << "GR_dB\tDRIVE\tTHDN_50_dBc\tTHDN_997_dBc\tIMD_dBc\tGR50\tGR997\tGRtwo\n";
     for (double d : { 0., 0.35 })
         for (double gr : { 3., 6., 9. })
         {
-            const auto v = lab::distortion (gr, d);
+            const auto v = lab::distortion (gr, d, ratio);
             std::cout << gr << '\t' << d << '\t' << v.bass << '\t' << v.mid << '\t' << v.imd
                       << '\t' << v.grBass << '\t' << v.grMid << '\t' << v.grImd << '\n';
         }
+    std::cout << "Hz\tTHDN_at_6dB\tGR\tonset_H2_H5_dBc\n";
+    for (int f : { 25, 30, 35, 40, 50 })
+    {
+        const auto clean = lab::isolated (ratio);
+        const auto out = lab::process (test::sine (f, lab::inputPeak (6, 0, clean.ceilingDb), 2, lab::rate), clean);
+        std::cout << f << '\t' << lab::residualDb (out, lab::rate, f) << '\t' << out.meters.limitGrDb
+                  << '\t' << lab::onsetHarmonics (out, f) << '\n';
+    }
     std::cout << "rate\tHz\tDRIVE_alias_dBc\tGR\n";
     for (int hz : { 44100, 48000 })
         for (int f : { 5903, 10007, 14503 })
         {
-            const auto v = lab::alias (hz, f);
+            const auto v = lab::alias (hz, f, ratio);
             std::cout << hz << '\t' << f << '\t' << v.db << '\t' << v.gr << '\n';
         }
     std::cout << "kick_GR\tbass_swing_dB\tgain_100ms\tPSR\tST_max\n";
     for (double gr : { 3., 6., 9. })
     {
-        const auto b = lab::beatMetrics (gr);
+        const auto b = lab::beatMetrics (gr, ratio);
         std::cout << b.gr << '\t' << b.swing << '\t' << b.at100 << '\t' << b.psr << '\t' << b.st << '\n';
     }
     auto x = lab::beat (1);
     Section section { x.left, x.right, lab::rate };
-    auto s = lab::isolated();
+    auto s = lab::isolated (ratio);
     s.gainDb = solveGain (section, s, -13).gainDb;
     const auto rendered = lab::process (std::move (x), s);
     const auto m = measure (rendered.audio.left.data(), rendered.audio.right.data(), rendered.audio.size(), lab::rate);
@@ -438,7 +475,7 @@ int runMeasureCli (int argc, char** argv)
     {
         MasterChain chain;
         chain.prepare (hz, 512);
-        std::cout << hz << '\t' << chain.latency() << '\t' << lab::ceilingMargin (hz) << '\n';
+        std::cout << hz << '\t' << chain.latency() << '\t' << lab::ceilingMargin (hz, ratio) << '\n';
     }
     return 0;
 }

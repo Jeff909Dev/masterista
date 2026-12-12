@@ -9,7 +9,7 @@ export function PunchEditor({ state }: { state: EngineState }) {
   const enabled = (state.params["punch.on"] ?? 1) >= 0.5;
   return (
     <div className="flex h-full min-h-0 gap-4">
-      <div className="flex w-[200px] shrink-0 flex-col items-center justify-center gap-3">
+      <div className="flex w-[200px] shrink-0 flex-col items-center gap-3 pt-1">
         <Knob
           size={88}
           label="PUNCH"
@@ -32,12 +32,12 @@ export function PunchEditor({ state }: { state: EngineState }) {
           <span>MORE PUNCH</span>
         </div>
         <p className="m-0 text-center text-[12px] leading-snug text-[var(--muted)]">
-          Only the first milliseconds of each hit move; the sustain and the loudness stay where they are.
+          Turn up for a sharper kick or snare. Turn down to soften the attack.
         </p>
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         <Envelope amount={enabled ? punch.value : 0} />
-        <GrHistory kind="punch" max={6} rise={punch.value >= 0} label={punch.value >= 0 ? "ATTACK LIFTED, dB" : "ATTACK SOFTENED, dB"} />
+        <GrHistory key={punch.value >= 0 ? "lift" : "soften"} kind="punch" enabled={enabled} max={6} rise={punch.value >= 0} label="ATTACK CHANGE" />
       </div>
     </div>
   );
@@ -60,12 +60,13 @@ function Envelope({ amount }: { amount: number }) {
   }
   return (
     <div className="relative h-[52%] min-h-0 overflow-hidden rounded-[var(--stp-radius)]" style={{ background: "var(--display)", boxShadow: "var(--stp-relief-down)" }}>
-      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="absolute inset-0 h-full w-full" aria-label="A hit before and after PUNCH">
+      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="absolute inset-0 h-full w-full" role="img" aria-label="Example hit before and after PUNCH">
         <line x1={0} y1={h - 8} x2={w} y2={h - 8} stroke="#26262c" />
         <polyline points={before.join(" ")} fill="none" stroke="#6b7386" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
         <polyline points={after.join(" ")} fill="none" stroke="#ffffff" strokeWidth={2} vectorEffect="non-scaling-stroke" />
       </svg>
-      <div className="absolute top-2 left-3 flex gap-3 font-mono text-[10px] tracking-[0.12em] text-[var(--muted)]">
+      <div className="absolute top-2 right-3 flex gap-3 font-mono text-[10px] tracking-[0.12em] text-[var(--muted)]">
+        <span>EXAMPLE</span>
         <span className="flex items-center gap-1.5"><span className="inline-block h-0.5 w-3 bg-[#6b7386]" />HIT IN</span>
         <span className="flex items-center gap-1.5"><span className="inline-block h-0.5 w-3 bg-white" />HIT OUT</span>
       </div>

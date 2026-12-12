@@ -262,3 +262,57 @@ TEST ("history: UNDO and REDO walk back and forth through the page's changes")
     CHECK (! send (p, R"({"type":"param.set","id":"punch.amount","value":-0.2})"));
     CHECK (! p.state().view().canRedo);   // a new change drops the redo
 }
+
+TEST ("state: the fitted presence threshold follows EQ through session, history and A/B")
+{
+    MasteristaProcessor p;
+    auto& state = p.state();
+    juce::MemoryBlock old;
+    if (const auto xml = state.apvts.copyState().createXml())
+        juce::AudioProcessor::copyXmlToBinary (*xml, old); // no fitted threshold in older projects
+    state.presenceRatio = 0.58;
+    const auto fitted = state.save();
+    CHECK (! send (p, R"({"type":"preset.load","id":"house/balanced"})"));
+    NEAR (state.current().presenceRatio, 0, 1e-9);
+    CHECK (! send (p, R"({"type":"history.undo"})"));
+    NEAR (state.current().presenceRatio, 0.58, 1e-9);
+    CHECK (! send (p, R"({"type":"slot.select","slot":"b"})"));
+    state.presenceRatio = 0.35;
+    CHECK (! send (p, R"({"type":"slot.select","slot":"a"})"));
+    NEAR (state.current().presenceRatio, 0.58, 1e-9);
+    CHECK (! send (p, R"({"type":"slot.select","slot":"b"})"));
+    NEAR (state.current().presenceRatio, 0.35, 1e-9);
+    CHECK (state.restore (fitted.getData(), (int) fitted.getSize()));
+    NEAR (state.current().presenceRatio, 0.58, 1e-9);
+    CHECK (state.restore (old.getData(), (int) old.getSize()));
+    NEAR (state.current().presenceRatio, 0, 1e-9);
+}
+
+TEST ("processor: ANALYZE publishes the fitted presence threshold for a bright club capture")
+{
+    constexpr int rate = 48000, block = 512;
+    MasteristaProcessor p;
+    p.setPlayConfigDetails (2, 2, rate, block);
+    p.prepareToPlay (rate, block);
+    CHECK (! send (p, R"({"type":"analysis.start"})"));
+    auto x = test::pink (0.18, kAnalysisSeconds, rate, 745);
+    for (int i = 0; i < x.size(); ++i)
+    {
+        const double phase = 2 * std::numbers::pi * i / rate;
+        const float bright = (float) (0.13 * (std::sin (3150 * phase) + std::sin (3980 * phase) + std::sin (5000 * phase)));
+        x.left[(size_t) i] += bright;
+        x.right[(size_t) i] += bright;
+    }
+    juce::MidiBuffer midi;
+    for (int i = 0; i < x.size(); i += block)
+    {
+        float* channels[] = { x.left.data() + i, x.right.data() + i };
+        juce::AudioBuffer<float> buffer (channels, 2, std::min (block, x.size() - i));
+        p.processBlock (buffer, midi);
+    }
+    p.state().tick();
+    p.state().finishJobs();
+    p.state().finishJobs();
+    CHECK (p.state().view().phase == 3);
+    NEAR (p.state().current().presenceRatio, 0.58, 0.02);
+}

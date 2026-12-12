@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <numbers>
 #include <numeric>
 
 namespace mst
@@ -25,6 +26,21 @@ namespace
         for (int t = 0; t < kThirds; ++t)
             if (const double f = thirdCentre (t); f >= lo && f < hi)
                 sum += std::pow (10.0, db[(size_t) t] / 10);
+        return sum;
+    }
+
+    // Approximate the power reaching a unity-peak band-pass from the goal's
+    // thirds. Use the same frequency warping as the filters in the chain.
+    double detectorPower (const ThirdCurve& tone, double f, double q, double rate)
+    {
+        const double g = std::tan (std::numbers::pi * f / rate);
+        double sum = 0;
+        for (int i = 0; i < kThirds && thirdCentre (i) < 0.5 * rate; ++i)
+        {
+            const double w = std::tan (std::numbers::pi * thirdCentre (i) / rate) / g;
+            const double v = (w - 1 / w) * q;
+            sum += std::pow (10.0, tone[(size_t) i] / 10) / (1 + v * v);
+        }
         return sum;
     }
 
@@ -302,6 +318,7 @@ ChainSettings suggest (const SectionAnalysis& a, const Preset& goal, const Chain
     {
         s.eqOn = true;
         s.eqMix = 1;
+        s.presenceRatio = 0;
         s.bands = a.spectrum.valid ? fitEq (a.tone, goal.tone, rate) : std::array<EqBand, kEqBands> {};
         if (! a.spectrum.valid)
         {
@@ -313,9 +330,18 @@ ChainSettings suggest (const SectionAnalysis& a, const Preset& goal, const Chain
 
     if (! locks.punch)
     {
-        // A mix already flattened (a low PSR) gets some attack back; a very open one a little less.
+        // An open mix may lose much of its peak contrast at the requested
+        // loudness. Discount up to 4 dB of that openness once the expected
+        // reduction exceeds 3 dB. A locked LIMIT need not follow this goal.
         s.punchOn = true;
-        s.punch = std::clamp (goal.punch + std::clamp ((12 - a.psr) * 0.05, -0.15, 0.25), -1.0, 1.0);
+        double psr = a.psr;
+        if (a.spectrum.valid && ! locks.limit && goal.punch > 0)
+        {
+            const double target = kLoudnessTargets[(size_t) nearestLoudness (goal.loudness)];
+            const double available = goal.ceiling - target;
+            psr -= std::clamp (a.psr - available - 3.0, 0.0, 4.0);
+        }
+        s.punch = std::clamp (goal.punch + std::clamp ((12 - psr) * 0.05, -0.15, 0.25), -1.0, 1.0);
         s.punch = std::round (s.punch * 100) / 100;
     }
 
@@ -448,6 +474,8 @@ ThirdCurve masterTone (const Section& section, const ChainSettings& settings)
 Tailored tailor (const Section& section, const SectionAnalysis& a, const Preset& goal, ChainSettings s, double target, bool refineEq)
 {
     Tailored out;
+    if (refineEq)
+        s.presenceRatio = 0;
     auto solved = solveGain (section, s, target);
     s.gainDb = solved.gainDb;
     if (refineEq && a.spectrum.valid)
@@ -468,19 +496,53 @@ Tailored tailor (const Section& section, const SectionAnalysis& a, const Preset&
             predicted[(size_t) t] = a.tone[(size_t) t] + shift;
         }
         s.bands = fitEq (normalised (predicted), goal.tone, a.sampleRate);
-        // A broad excess that survives the first master confirms an existing cut.
-        // Keep the extra trim small on sub fundamentals, where a deeper cut brings
-        // up the harmonics relative to the body of the note.
-        for (auto& band : s.bands)
+        const double floor = *std::max_element (heard.begin(), heard.end()) - 40;
+        for (size_t b = 1; b < s.bands.size(); ++b)
         {
-            if (band.gain >= 0)
+            auto& band = s.bands[b];
+            if (band.gain == 0)
                 continue;
             const int centre = std::clamp ((int) std::lround (17 + 10 * std::log10 (band.freq / 1000)), 2, kThirds - 3);
+            const auto excess = [&] (int radius)
+            {
+                double sum = 0;
+                for (int t = centre - radius; t <= centre + radius; ++t)
+                    sum += (heard[(size_t) t] - goal.tone[(size_t) t]) / (2 * radius + 1);
+                return sum;
+            };
+            // Confirm broad cuts over five thirds. Keep the extra trim small
+            // on sub fundamentals to protect the body of the note.
+            if (band.gain < 0)
+            {
+                const double trim = std::clamp (0.5 * (excess (2) - 0.5), 0.0, band.freq < 100 ? 0.2 : 0.8);
+                band.gain = std::max (kMaxCut, std::round (10 * (band.gain - trim)) / 10);
+            }
+
+            // A nearby peak can hide a dip in that wide average. Check one
+            // octave locally, reinforcing only a move the fitter already made.
+            if (kBandTypes[b] != BandType::bell || band.freq < 100 || band.freq > 3000)
+                continue;
+            const double error = excess (1);
+            const double move = std::clamp (0.75 * (std::abs (error) - 0.75), 0.0, 1.0);
+            if (band.gain > 0 && error < 0 && heard[(size_t) centre] >= floor)
+                band.gain = std::min (kMaxBoost, std::round (10 * (band.gain + move)) / 10);
+            else if (band.gain < 0 && error > 0 && band.freq < 500)
+                band.gain = std::max (kMaxCut, std::round (10 * (band.gain - 0.5 * move)) / 10);
+        }
+        // Fit the static curve first, so that it cannot boost against a moving
+        // cut. Only arm it on loud masters with excess across 3.16–5.01 kHz.
+        if (s.eqOn && s.limitOn && target >= -8 && a.sampleRate >= 16000)
+        {
             double excess = 0;
-            for (int t = centre - 2; t <= centre + 2; ++t)
-                excess += (heard[(size_t) t] - goal.tone[(size_t) t]) / 5;
-            const double trim = std::clamp (0.5 * (excess - 0.5), 0.0, band.freq < 100 ? 0.2 : 0.8);
-            band.gain = std::max (kMaxCut, std::round (10 * (band.gain - trim)) / 10);
+            for (size_t t = 22; t <= 24; ++t)
+                excess += (heard[t] - goal.tone[t]) / 3;
+            if (excess > 1.5)
+            {
+                const double high = detectorPower (goal.tone, kPresenceHz, kPresenceQ, a.sampleRate);
+                const double mid = detectorPower (goal.tone, kAnchorHz, kAnchorQ, a.sampleRate);
+                if (mid > 0 && std::isfinite (high / mid))
+                    s.presenceRatio = std::pow (10.0, 2.0 / 10) * (high / mid); // 2 dB above the goal
+            }
         }
         solved = solveGain (section, s, target);
         s.gainDb = solved.gainDb;

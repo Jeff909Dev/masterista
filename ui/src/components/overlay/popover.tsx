@@ -119,7 +119,7 @@ export function Popover({ anchorRef, initialFocusRef, onClose, role, ariaLabel, 
       role={role}
       aria-label={ariaLabel}
       onKeyDown={onPanelKeyDown}
-      className={`fixed z-50 rounded-[var(--stp-radius-lg)] border border-[var(--border)] bg-[var(--surface-2)] animate-[rise-in_100ms_ease-out] ${className}`}
+      className={`fixed z-50 rounded-[var(--stp-radius-lg)] border border-[var(--border)] bg-[var(--surface-2)] ${className}`}
       style={{
         left: pos?.left ?? -9999,
         top: pos?.top ?? -9999,

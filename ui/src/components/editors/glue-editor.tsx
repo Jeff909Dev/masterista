@@ -27,14 +27,14 @@ export function GlueEditor({ state }: { state: EngineState }) {
   const inactive = enabled ? undefined : "GLUE is off";
   return (
     <div className="flex h-full min-h-0 gap-4">
-      <div className="flex w-[220px] shrink-0 flex-col gap-3">
+      <div className="flex w-[220px] shrink-0 flex-col gap-2">
         <div className="flex flex-col gap-1">
           <span className="font-mono text-[10px] tracking-[0.14em] text-[var(--muted)]">MODE</span>
           <Segmented
             ariaLabel="Glue mode"
             value={modeId}
             onChange={(m) => mode.set(GLUE_MODES.indexOf(m))}
-            segmentWidth="auto"
+            segmentWidth={70}
             inactive={inactive}
             param="glue.mode"
             options={GLUE_MODES.map((m) => ({
@@ -52,7 +52,7 @@ export function GlueEditor({ state }: { state: EngineState }) {
             min={0}
             max={1}
             step={0.01}
-            defaultValue={0.3}
+            defaultValue={0}
             format={(v) => `${Math.round(v * 100)}`}
             valueText={(v) => `${Math.round(v * 100)}%`}
             hint="How far under the song's loud level the threshold goes"
@@ -66,11 +66,12 @@ export function GlueEditor({ state }: { state: EngineState }) {
             onChange={(v) => schp.set(v ? 1 : 0)}
             label={<>SC 250 <span className="normal-case">Hz</span></>}
             height={28}
-            title="The compressor ignores everything under 250 Hz, so the kick does not pump the mix"
+            ariaLabel="SC 250 Hz, sidechain bass filter"
+            title="Reduce the bass feeding the detector so the kick triggers less compression"
             param="glue.schp"
           />
         </div>
-        <dl className="m-0 grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-[10px] tracking-[0.1em]">
+        <dl className="m-0 grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono text-[11px] leading-[16px] tracking-[0.06em]">
           {[
             ["THRESHOLD", `${level(threshold)} dB`],
             ["RATIO", `${shape.ratio}:1`],
@@ -84,12 +85,11 @@ export function GlueEditor({ state }: { state: EngineState }) {
           ))}
         </dl>
         <p className="m-0 text-[12px] leading-snug text-[var(--muted)]">
-          The threshold sits on your song&apos;s own loud level, so AMOUNT means the same on any mix: more of it, more of the
-          loud parts held together.
+          Higher AMOUNT compresses more. SC makes GLUE react less to bass.
         </p>
       </div>
       <div className="flex min-w-0 flex-1 gap-2">
-        <GrHistory kind="glue" max={6} label="GAIN REDUCTION, dB" />
+        <GrHistory kind="glue" enabled={enabled} max={6} label="REDUCTION" />
         <Curve ratio={shape.ratio} knee={shape.knee} threshold={threshold} reference={state.glueRef} enabled={enabled} />
       </div>
     </div>
@@ -112,10 +112,11 @@ function Curve({ ratio, knee, threshold, reference, enabled }: { ratio: number; 
   const points: string[] = [];
   for (let x = lo; x <= hi; x += 0.5) points.push(`${pos(x).toFixed(1)},${(size - pos(out(x))).toFixed(1)}`);
   return (
-    <div className="relative w-[152px] shrink-0 rounded-[var(--stp-radius)] p-2.5" style={{ background: "var(--display)", boxShadow: "var(--stp-relief-down)" }} title="Level in (across) against level out (up). The tick is your song's loud level">
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-label="Glue curve">
+    <div className="relative w-[152px] shrink-0 self-start rounded-[var(--stp-radius)] p-2.5 pb-6 min-[1000px]:w-[212px]" style={{ background: "var(--display)", boxShadow: "var(--stp-relief-down)" }} title="Input level across, output level up. The vertical line marks the reference level.">
+      <svg className="aspect-square w-full" viewBox={`0 0 ${size} ${size}`} role="img" aria-label="Glue compression curve">
         <line x1={0} y1={size} x2={size} y2={0} stroke="#26262c" strokeDasharray="3 3" />
         <line x1={pos(reference)} y1={0} x2={pos(reference)} y2={size} stroke="#2fc6b4" strokeWidth={1} />
+        <circle cx={pos(threshold)} cy={size - pos(out(threshold))} r={3} fill="var(--display)" stroke="var(--foreground)" />
         <polyline points={points.join(" ")} fill="none" stroke={enabled ? "#ffffff" : "var(--dfx-disabled)"} strokeWidth={2} />
       </svg>
       <span className="absolute bottom-1.5 left-2.5 font-mono text-[10px] tracking-[0.1em] text-[var(--muted)]">IN</span>

@@ -1,11 +1,12 @@
 import { MODULES, type EngineState, type ModuleId } from "@shared/contract";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { HostWindow } from "./bridge/connect";
 import { ChainRow } from "./components/chain/chain-row";
 import { EqEditor } from "./components/editors/eq-editor";
 import { GlueEditor } from "./components/editors/glue-editor";
 import { LimitEditor } from "./components/editors/limit-editor";
 import { PunchEditor } from "./components/editors/punch-editor";
+import { Spectrum } from "./components/editors/spectrum";
 import { StereoEditor } from "./components/editors/stereo-editor";
 import { Footer } from "./components/footer";
 import { GoalBar } from "./components/goal-bar";
@@ -47,11 +48,11 @@ function Shell() {
     return <div className="flex h-full items-center justify-center font-mono text-[11px] tracking-[0.14em] text-[var(--muted)]">CONNECTING</div>;
   }
   return (
-    <div className="flex h-full flex-col" style={{ backgroundImage: "var(--dfx-window-grad)" }}>
+    <div data-monitor={state.compare ? "mix" : "master"} className="flex h-full flex-col" style={{ backgroundImage: "var(--dfx-window-grad)" }}>
       <Header state={state} build={appBuild} />
       <GoalBar state={state} />
       <section aria-label="Loudness and analysis" className="flex h-[200px] shrink-0 items-center gap-5 px-4">
-        <LoudnessDial goal={goalLufs(state)} comparing={state.compare} />
+        <LoudnessDial goal={goalLufs(state)} source={state.compare ? (state.analysis.result && !state.analysis.matching ? "MATCHED MIX" : "MIX") : state.analysis.result ? "MASTER" : "OUTPUT"} />
         <AnalyzePanel state={state} />
       </section>
       <ChainRow state={state} selected={module} onSelect={setModule} />
@@ -69,19 +70,25 @@ function Shell() {
   );
 }
 
+const editors = { punch: PunchEditor, glue: GlueEditor, stereo: StereoEditor, limit: LimitEditor };
+const tall = window.matchMedia("(min-height: 1000px)");
+function watchHeight(update: () => void) {
+  tall.addEventListener("change", update);
+  return () => tall.removeEventListener("change", update);
+}
+
 function Editor({ module, state }: { module: ModuleId; state: EngineState }) {
-  switch (module) {
-    case "eq":
-      return <EqEditor state={state} />;
-    case "punch":
-      return <PunchEditor state={state} />;
-    case "glue":
-      return <GlueEditor state={state} />;
-    case "stereo":
-      return <StereoEditor state={state} />;
-    case "limit":
-      return <LimitEditor state={state} />;
-  }
+  const showSpectrum = useSyncExternalStore(watchHeight, () => tall.matches);
+  if (module === "eq") return <EqEditor state={state} />;
+  const Stage = editors[module];
+  return (
+    <div className="flex h-full flex-col gap-3">
+      <div className={showSpectrum ? "h-[clamp(320px,30vh,384px)] shrink-0" : "h-full"}>
+        <Stage state={state} />
+      </div>
+      {showSpectrum && <Spectrum state={state} />}
+    </div>
+  );
 }
 
 const isTextEntry = (el: Element | null) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || (el instanceof HTMLElement && el.isContentEditable);

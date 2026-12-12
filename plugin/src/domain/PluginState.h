@@ -3,7 +3,7 @@
 // Everything the plug-in keeps: the host parameters (APVTS), the preset, the analysis and its
 // captured section, the locks, the A/B slots and the level-matched bypass. The page's commands land
 // here (apply) and the state it draws is built from here (view). The audio thread reads atomics only:
-// the parameters, glueRef, compare, and the capture it fills.
+// the parameters, the assistant's detector settings, compare, and the capture it fills.
 
 #include "../analysis/Assistant.h"
 #include "../analysis/Reference.h"
@@ -97,6 +97,13 @@ public:
 
     // Read by the audio thread.
     std::atomic<double> glueRef { -12 };
+    std::atomic<double> presenceRatio { 0 };
+    ChainSettings current() const noexcept
+    {
+        auto s = params.read (glueRef.load (std::memory_order_relaxed));
+        s.presenceRatio = presenceRatio.load (std::memory_order_relaxed);
+        return s;
+    }
     std::atomic<bool> compare { false };
     /** How much louder the master is than the mix, from the analysis; NaN without one. */
     std::atomic<double> louderDb { std::numeric_limits<double>::quiet_NaN() };
@@ -143,7 +150,6 @@ private:
     /** `refine`: also fit the EQ again for what the rest of the chain does (a goal being applied). */
     void startSolve (bool refine = false);
     void bump() noexcept { changes.fetch_add (1, std::memory_order_relaxed); }
-    ChainSettings current() const { return params.read (glueRef.load()); }
 
     struct AnalysisJob
     {
@@ -155,6 +161,7 @@ private:
         GainSolution solution;
         std::optional<std::array<EqBand, kEqBands>> bands;
         std::uint64_t generation = 0;
+        double presenceRatio = 0;
     };
 
     std::vector<juce::ValueTree> past, future;   // message thread: UNDO and REDO

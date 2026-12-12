@@ -29,6 +29,9 @@ inline constexpr std::array<double, kStereoBands - 1> kStereoSplits { 150, 600, 
 /** At or below this a stereo band is mono: its side is removed entirely. */
 inline constexpr double kSideMonoDb = -12, kSideMaxDb = 8;
 
+// Shared by the assistant's power estimate and the two band-pass detectors.
+inline constexpr double kPresenceHz = 4200, kPresenceQ = 1.5, kAnchorHz = 1000, kAnchorQ = 0.7;
+
 enum class GlueMode { light, dynamic, tight };
 
 struct EqBand
@@ -61,6 +64,9 @@ struct ChainSettings
     double drive = 0;                     // 0..1, saturation before the limiter
     double ceilingDb = -1;
     bool truePeak = true;
+
+    // Internal EQ fit. Zero leaves the dynamic bell off, including on older sessions.
+    double presenceRatio = 0;
 };
 
 /** The chain's meters for one block. */
