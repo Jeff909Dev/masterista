@@ -12,6 +12,7 @@ export type EngineView = {
   send: Send;
   commandError: string;
   compareError: string;
+  compared?: boolean;
   replacement: string;
   dismissReplacement: () => void;
 };
@@ -68,6 +69,7 @@ export function useEngineConnection(win: HostWindow): EngineView {
   const [kind, setKind] = useState<Engine["kind"] | null>(null);
   const [commandError, setCommandError] = useState("");
   const [compareError, setCompareError] = useState("");
+  const [compared, setCompared] = useState(false);
   const [replacement, setReplacement] = useState("");
   const pending = useRef<Command | null>(null);
   const engineRef = useRef<Engine | null>(null);
@@ -100,6 +102,9 @@ export function useEngineConnection(win: HostWindow): EngineView {
             setReplacement("");
           }
         }
+        if (!next.analysis.verdict || next.slot !== prev?.slot || next.preset.id !== prev?.preset.id)
+          setCompared(false);
+        if (next.compare && next.analysis.verdict && next.playing) setCompared(true);
         prev = next;
         setState(next);
       });
@@ -139,7 +144,7 @@ export function useEngineConnection(win: HostWindow): EngineView {
     return reply;
   }, []);
   const dismissReplacement = useCallback(() => setReplacement(""), []);
-  return { kind, state, meters, spectrum, send, commandError, compareError, replacement, dismissReplacement };
+  return { kind, state, meters, spectrum, send, commandError, compareError, compared, replacement, dismissReplacement };
 }
 
 export const EngineContext = createContext<EngineView | null>(null);

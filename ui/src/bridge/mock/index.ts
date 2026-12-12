@@ -12,6 +12,8 @@ import {
   type CommandResult,
   type EngineState,
   type LastFit,
+  type FitStage,
+  type Verdict,
   type Meters,
   type ModuleId,
   type NoticeCode,
@@ -40,6 +42,9 @@ export type MockOptions = {
   missed?: boolean;
   noHit?: boolean;
   bright?: boolean;
+  scenario?: string;
+  stage?: FitStage;
+  breakdown?: boolean;
   /** Freeze time at this many seconds: the screenshots are the same every run. */
   frozen: number | null;
 };
@@ -61,6 +66,9 @@ export function mockOptionsFromSearch(search: string): MockOptions {
     missed: q.get("match") === "missed",
     noHit: q.get("hit") === "none",
     bright: q.get("presence") === "armed",
+    scenario: q.get("case") ?? undefined,
+    stage: (["eq", "dynamics", "loudness"] as const).find(id => id === q.get("stage")),
+    breakdown: q.get("signal") === "breakdown",
     frozen: q.has("t") ? Number(q.get("t")) : null,
   };
 }
@@ -129,6 +137,10 @@ export function createMockEngine(options: MockOptions): Engine {
   let heard = 0;
   let solvingTicks = 0;
   let result: AnalysisResult | null = null;
+  let verdict: Verdict | null = null;
+  let fittedGain = 0;
+  let fittedEq = 0;
+  let lockedAtFit = false;
   let lastFit: LastFit | null = null;
   let smart: string[] = [];
   const locks: Record<ModuleId, boolean> = { eq: false, punch: false, glue: false, stereo: false, limit: false };
@@ -145,12 +157,12 @@ export function createMockEngine(options: MockOptions): Engine {
   let punchHit: PunchHit | null = null;
   let lastBeat = -1;
   // Match PluginState's parameter snapshots. The capture and reference file live outside history.
-  const snapshot = () => ({ params: { ...params }, presetId, modified, glueRef, presenceArmed, lastFit, master: result?.master, louderDb: result?.louderDb });
+  const snapshot = () => ({ params: { ...params }, presetId, modified, glueRef, presenceArmed, lastFit, verdict, fittedGain, fittedEq, lockedAtFit, master: result?.master, louderDb: result?.louderDb });
   type Snapshot = ReturnType<typeof snapshot>;
   const slots: Record<"a" | "b", Snapshot | null> = { a: null, b: null };
   function restore(saved: Snapshot) {
     Object.assign(params, saved.params);
-    ({ presetId, modified, glueRef, presenceArmed, lastFit } = saved);
+    ({ presetId, modified, glueRef, presenceArmed, lastFit, verdict, fittedGain, fittedEq, lockedAtFit } = saved);
     if (result && saved.master) result = { ...result, master: saved.master, louderDb: saved.louderDb ?? 0 };
   }
   function slotInfo(id: Slot): SlotInfo {
@@ -181,6 +193,9 @@ export function createMockEngine(options: MockOptions): Engine {
 
   function state(): EngineState {
     const p = preset();
+    const matching = !!options.matching || (phase === "ready" && gesture.size > 0);
+    const stage = phase === "solving" ? options.stage ?? (solvingTicks > 13 ? "eq" : solvingTicks > 9 ? "dynamics" : "loudness") : null;
+    const progress = stage ? { eq: 0.23, dynamics: 0.46, loudness: 0.78 }[stage] : phase === "listening" ? heard / ANALYSIS_SECONDS : 0;
     return {
       version: 1,
       params: { ...params },
@@ -191,11 +206,14 @@ export function createMockEngine(options: MockOptions): Engine {
       presenceArmed,
       analysis: {
         phase,
-        progress: phase === "listening" ? heard / ANALYSIS_SECONDS : phase === "solving" ? 0.5 : 0,
+        progress,
+        stage,
+        remainingSeconds: stage ? (1 - progress) * 2.6 : null,
+        verdict: phase === "ready" && !matching && options.scenario !== "saved" ? verdict : null,
         waiting: phase === "listening" && !playing
-          ? transport ? "No signal. Check that audio reaches the master bus." : options.standalone ? "Press play to start the demo loop." : "Press play in your DAW"
+          ? transport ? "No signal. Check that audio reaches the master bus." : options.standalone ? "Start the demo loop to continue." : "Play the loudest part in your DAW."
           : null,
-        matching: !!options.matching,
+        matching,
         result,
       },
       target: { tone: p.tone, tolerance: THIRDS.map((_, i) => tolerance(i)), side: p.side },
@@ -227,7 +245,7 @@ export function createMockEngine(options: MockOptions): Engine {
       const diff = (f: number) => {
         const d = curveAt(THIRDS, p.tone, f) - curveAt(THIRDS, MIX_TONE, f);
         const v = 0.6 * Math.sign(d) * Math.max(0, Math.abs(d) - 1);
-        return Math.round(Math.min(4, Math.max(-6, v)) * 10) / 10;
+        return Math.round(Math.min(3, Math.max(-4, v)) * 10) / 10;
       };
       const set = (n: number, freq: number, gain: number, q: number) => {
         params[`eq.${n}.on`] = 1;
@@ -262,7 +280,16 @@ export function createMockEngine(options: MockOptions): Engine {
       params["limit.tp"] = 1;
       params["limit.target"] = nearestLoudness(p.loudness);
     }
-    if (result) solve();
+    if (result) {
+      if (options.scenario === "cap" && !locks.eq) params["eq.2.gain"] = 3;
+      if (options.scenario === "peak" && !locks.limit) params["limit.tp"] = 0;
+      if (options.missed) params["limit.target"] = 6;
+      fittedEq = params["eq.3.gain"] ?? 0;
+      lockedAtFit = locks.eq;
+      verdict = null;
+      solve();
+      fittedGain = params["limit.gain"] ?? 0;
+    }
     if (action) {
       const changes: LastFit["changes"] = { eq: [], punch: [], glue: [], stereo: [], limit: [] };
       for (const [id, after] of Object.entries(params)) {
@@ -278,11 +305,34 @@ export function createMockEngine(options: MockOptions): Engine {
     }
   }
 
-  function solve() {
+  // Keep the mock capture independent of the playback clock, meter reset and bypass.
+  function solve(manual = false) {
     if (!result) return;
-    const g = goal() - (options.missed ? 1.5 : 0);
-    params["limit.gain"] = Math.round((g - mixReadings.maxShortTerm + 1.9) * 100) / 100;
-    result = { ...result, master: { maxShortTerm: g, reached: !options.missed }, louderDb: Math.round((g - mixReadings.maxShortTerm) * 10) / 10 };
+    const fit = verdict?.fit ?? verdict?.master ?? null;
+    const target = goal();
+    const ceiling = params["limit.ceiling"] ?? -1;
+    const missed = options.missed && target === -6;
+    const limit = !!params["limit.on"];
+    let g = target - (missed ? 1.5 : 0);
+    if (!limit) g = mixReadings.maxShortTerm;
+    else if (manual) g = (fit?.maxShortTerm ?? g) + (params["limit.gain"] ?? 0) - fittedGain;
+    else params["limit.gain"] = Math.round((g - mixReadings.maxShortTerm + 1.9) * 100) / 100;
+    const soft = options.scenario === "soft" && target > -9;
+    const truePeak = limit ? ceiling + (params["limit.tp"] ? (soft ? -2.5 : -0.05) : 0.7) : mixReadings.truePeak;
+    const move = (params["eq.3.gain"] ?? 0) - fittedEq;
+    const change = Math.round(move * 2);
+    const cap = options.scenario === "cap" && params["eq.2.gain"] === 3;
+    const sparse = options.scenario === "sparse";
+    const off = !params["eq.on"] || !params["eq.mix"];
+    const note = cap || sparse || lockedAtFit || off;
+    const toneMatch = Math.max(0, Math.min(100, (note ? 76 : 88) - change * 4));
+    const worst: Verdict["worst"] = move > 0
+      ? { hz: 251, excessDb: 0.9 + move, band: 3, bandGainDb: fittedEq + move, cause: "edit" }
+      : note ? { hz: 40, excessDb: -3.2, band: 2, bandGainDb: params["eq.2.gain"] ?? 0,
+        cause: off ? "off" : lockedAtFit ? "locked" : cap ? "limit" : "sparse" }
+      : toneMatch < 100 ? { hz: 126, excessDb: 0.44, band: 2, bandGainDb: params["eq.2.gain"] ?? 0, cause: "mix" } : null;
+    verdict = { master: { maxShortTerm: g, target, truePeak, ceiling, psr: truePeak - g, toneMatch }, worst, fit };
+    result = { ...result, master: { maxShortTerm: g, reached: Math.abs(g - target) <= 0.1 }, louderDb: Math.round((g - mixReadings.maxShortTerm) * 10) / 10 };
   }
 
   function analyse() {
@@ -298,7 +348,11 @@ export function createMockEngine(options: MockOptions): Engine {
     modified = false;
   }
 
-  if (options.analysed) {
+  if (options.scenario === "locked") locks.eq = true;
+  if (options.stage) {
+    tailor(preset());
+    phase = "solving";
+  } else if (options.analysed) {
     analyse();
     phase = "ready";
   } else tailor(preset());
@@ -314,10 +368,12 @@ export function createMockEngine(options: MockOptions): Engine {
         solvingTicks = 21;
       }
       pushState();
-    } else if (phase === "solving" && --solvingTicks <= 0) {
-      remember("Analysis");
-      analyse();
-      phase = "ready";
+    } else if (phase === "solving" && !options.stage) {
+      if (--solvingTicks <= 0) {
+        remember("Analysis");
+        analyse();
+        phase = "ready";
+      }
       pushState();
     }
     emit("meters", meters());
@@ -333,15 +389,16 @@ export function createMockEngine(options: MockOptions): Engine {
     }
     const gainDb = params["limit.gain"] ?? 0;
     const limitOn = (params["limit.on"] ?? 1) >= 0.5;
-    const inST = playing ? mixReadings.maxShortTerm - 1.4 + 1.1 * Math.sin(t * 0.7) : -70;
+    const drop = options.breakdown ? 14 : 0;
+    const inST = playing ? mixReadings.maxShortTerm - drop - 1.4 + 1.1 * Math.sin(t * 0.7) : -70;
     const inM = playing ? inST + 1.6 * noise(1) : -70;
     const glueGr = playing && (params["glue.on"] ?? 1) >= 0.5 ? (params["glue.amount"] ?? 0) * (1.6 + 1.2 * Math.abs(Math.sin(t * 3.1))) : 0;
     const limitGr = playing && limitOn ? Math.max(0, gainDb - 6.5) * (0.7 + 0.5 * Math.abs(Math.sin(t * 4.3))) : 0;
-    const solvedST = result ? result.master.maxShortTerm - 0.9 + 0.7 * Math.sin(t * 0.7) : inST + (limitOn ? gainDb : 0) - glueGr * 0.6 - limitGr * 0.8 + 0.4;
+    const solvedST = result ? result.master.maxShortTerm - drop - 0.9 + 0.7 * Math.sin(t * 0.7) : inST + (limitOn ? gainDb : 0) - glueGr * 0.6 - limitGr * 0.8 + 0.4;
     const outST = playing ? (compare ? inST + (result?.louderDb ?? 0) : solvedST) : -70;
     const outM = playing ? outST + 1.3 * noise(2) : -70;
     maxIn = Math.max(maxIn, inST);
-    maxOut = Math.max(maxOut, playing && result && !compare ? result.master.maxShortTerm : outST);
+    maxOut = Math.max(maxOut, playing && result && !compare && !options.breakdown ? result.master.maxShortTerm : outST);
     const ceiling = params["limit.ceiling"] ?? -1;
     const side = [1, 2, 3, 4].map((b, i) => {
       const s = params[`stereo.${b}`] ?? 0;
@@ -368,7 +425,7 @@ export function createMockEngine(options: MockOptions): Engine {
     const eqOn = (params["eq.on"] ?? 1) >= 0.5;
     const mix = params["eq.mix"] ?? 1;
     const gain = (params["limit.on"] ?? 1) >= 0.5 ? (params["limit.gain"] ?? 0) - 5 : 0;
-    const base = (f: number) => curveAt(THIRDS, MIX_TONE, f) - 30 + (f > 16000 ? -6 * Math.log2(f / 16000) : 0);
+    const base = (f: number) => curveAt(THIRDS, MIX_TONE, f) - (options.breakdown ? (f < 150 ? 30 : 14) : 0) - 30 + (f > 16000 ? -6 * Math.log2(f / 16000) : 0);
     const inputAvg = DISPLAY_FREQS.map((f) => (playing ? base(f) : -120));
     const outputAvg = DISPLAY_FREQS.map((f) => (playing ? base(f) + (compare ? result?.louderDb ?? 0 : eqResponseDb(bands, mix, eqOn, f) + gain) : -120));
     const output = outputAvg.map((v, i) => (playing ? v + 1.6 * Math.sin(t * 6 + i * 0.35) + 0.8 * Math.sin(t * 2.1 + i * 0.9) - 0.8 : -120));
@@ -394,7 +451,7 @@ export function createMockEngine(options: MockOptions): Engine {
         params[cmd.id] = cmd.value;
         if (options.frozen !== null && cmd.id.startsWith("punch.")) lastBeat = -1;
         modified = true;
-        if (cmd.id === "limit.target") solve();
+        if (!gesture.has(cmd.id) && cmd.id !== "bypass") solve(cmd.id === "limit.gain");
         break;
       case "param.gesture":
         if (cmd.begin && !gesture.has(cmd.id)) {
@@ -403,7 +460,7 @@ export function createMockEngine(options: MockOptions): Engine {
         }
         if (!cmd.begin) {
           gesture.delete(cmd.id);
-          solve();
+          solve(cmd.id === "limit.gain");
         }
         break;
       case "analysis.start":

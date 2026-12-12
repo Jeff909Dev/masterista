@@ -10,12 +10,13 @@ import { Toggle } from "../controls/toggle";
 import { useDragCapture } from "../controls/use-drag-capture";
 
 /** EQ: seven bands over the live spectrum, the mix as it came in and the goal's tonal range. */
-export function EqEditor({ state }: { state: EngineState }) {
-  const [selected, setSelected] = useState(3);
+export function EqEditor({ state, selected, onSelect, zone }: {
+  state: EngineState; selected: number; onSelect: (band: number) => void; zone?: number;
+}) {
   return (
     <div className="flex h-full min-h-0 flex-col gap-2">
       <Spectrum state={state}>
-        {size => <EqCurve state={state} size={size} selected={selected} onSelect={setSelected} />}
+        {size => <EqCurve state={state} size={size} selected={selected} onSelect={onSelect} zone={zone} />}
       </Spectrum>
       <div className="flex h-[62px] shrink-0 items-center gap-4 px-1">
         <div className="flex flex-col gap-1">
@@ -23,7 +24,7 @@ export function EqEditor({ state }: { state: EngineState }) {
           <Segmented
             ariaLabel="Band"
             value={selected}
-            onChange={setSelected}
+            onChange={onSelect}
             segmentWidth={24}
             options={BAND_TYPES.map((t, i) => ({ value: i + 1, label: String(i + 1), title: `Band ${i + 1}: ${TYPE_LABEL[t].toLowerCase()}` }))}
           />
@@ -34,7 +35,8 @@ export function EqEditor({ state }: { state: EngineState }) {
   );
 }
 
-function EqCurve({ state, size, selected, onSelect }: {
+function EqCurve({ state, size, selected, onSelect, zone }: {
+  zone?: number;
   state: EngineState;
   size: { w: number; h: number };
   selected: number;
@@ -56,6 +58,14 @@ function EqCurve({ state, size, selected, onSelect }: {
 
   return (
     <svg className="absolute inset-0" width={size.w} height={size.h} aria-label="EQ curve">
+      {zone && (
+        <g pointerEvents="none" data-zone={zone}>
+          <rect x={xOfFreq(zone / 2 ** (1 / 6), size.w)} width={size.w / 30} height={size.h}
+            fill="none" stroke="var(--accent)" strokeDasharray="3 3" />
+          <text x={xOfFreq(zone, size.w)} y={size.h - 6} textAnchor="middle" className="font-mono text-[11px]"
+            fill="var(--foreground)" stroke="var(--display)" strokeWidth={4} paintOrder="stroke">{freqWithUnit(zone)}</text>
+        </g>
+      )}
       <polygon points={`0,${size.h / 2} ${points} ${size.w},${size.h / 2}`} fill={eqOn ? "#ffffff12" : "transparent"} />
       <polyline points={points} fill="none" stroke={eqOn ? "#ffffff" : "var(--dfx-disabled)"} strokeWidth={2} strokeLinejoin="round" />
       {bands.map((b, i) => (

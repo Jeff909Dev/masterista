@@ -263,7 +263,7 @@ A graphite-and-black hardware palette with one amber lamp and four music tones t
 - **Stepista Amber** (#F59E0B): the ANALYZE button (drawn as a three-stop gradient, #ffb52a to #f59e0b at 55% to #e08f07), the 1 px ring of the selected chain tile, the fill of the selected EQ node, the current goal's text in the goal menu, every focus ring and text selection. The header mark also carries the permanent family colour. Text on amber is **Amber Ink** (#1a0f00, 8.8:1).
 
 ### Secondary
-- **Master Teal** (#2fc6b4) identifies the master on the dial, OUT meter, stereo scope, NOW side readings, loudness rail and positive correlation bar. A filled teal check dot marks a passing check on the master.
+- **Master Teal** (#2fc6b4) identifies the master on the dial, OUT meter, stereo scope, NOW side readings, loudness rail and positive correlation bar.
 - **Master Line** (#5fe0cf): the master's averaged spectrum line in the EQ display, the brightest teal, drawn last of the music.
 - **Master Body** (#7ad9cd): the "loudest so far" marks (the notch on the dial, the tick on the loudness goal scale).
 - **Mix Grey-Blue** (#8e97ab) identifies the incoming mix on the dial's inner arc, the IN meter and the averaged input spectrum. During BYPASS, all monitored output indicators switch to grey-blue. The averaged output line, its legend swatch and the maximum marks use a lighter grey-blue (#c4cde0) so the input remains distinguishable. A darker cousin (#6b7386) draws the "hit in" envelope in PUNCH.
@@ -308,7 +308,7 @@ The master's spectrum area runs from #1f6f66 at the top through #123a36 at 55% t
 
 ### Hierarchy
 - **Display** (Geist 600, 40px, line-height 1, -0.02em, tabular): the short-term LUFS in the centre of the loudness dial. One per window.
-- **Headline** (Geist 600, 30px, line-height 1, -0.02em, tabular): seconds heard or the measured loudness difference. The unit sits beside the figure at 15px in Muted Zinc. The same 30px row shows the duration and purpose before capture. The action stays in place while the timer counts up. The result sits below the status, aligned with ANALYZE, with LOUDER THAN YOUR MIX, QUIETER THAN YOUR MIX or SAME LEVEL AS YOUR MIX.
+- **Headline** (Geist 600, 24px, line-height 1, -0.02em, tabular) shows seconds heard, estimated fitting time or the signed loudness change versus the mix. It sits at the right of the action row. The 13px unit and 10px caption use Muted Zinc.
 - **Wordmark** (Geist 700, 15px, 0.08em, uppercase): MASTERISTA in the header. The only uppercase Geist.
 - **Title** (Geist 600, 14px): the goal's name in the goal select; the family before it is weight 400 in Muted Zinc.
 - **Body** (Geist 400, 13px, line-height 1.375): the ANALYZE status line, goal menu rows.
@@ -331,7 +331,7 @@ The master's spectrum area runs from #1f6f66 at the top through #123a36 at 55% t
 
 A fixed portrait stack in a 760 × 800 window (resizable from 680 × 720 to 1400 × 1400), top to bottom: header 48px, goal bar 44px, hero 200px (the 176px loudness dial left, ANALYZE and its readings right, 20px apart, 16px side gutters), chain row of five equal tiles 76px tall with 8px gaps, the editor panel taking all remaining height (12px margin, 8px above, 12px padding), footer 44px. Header and footer are separated from the body by a Seam line; everything else is separated by relief.
 
-Spacing runs on a 4px grid (2px only inside sunken windows, 6px between an LED or icon and its label). Control heights are whole grid steps: 24, 28, 32 and 40px, never below the 24px target. The editor absorbs changes in height. At 1040px and wider the analysis action and status sit alongside the captured readings and live checks. When a row runs out of width, a label truncates or shortens; a control is never hidden or removed.
+Spacing runs on a 4px grid (2px only inside sunken windows, 6px between an LED or icon and its label). Control heights are whole grid steps: 24, 28, 32 and 40px, never below the 24px target. The editor absorbs changes in height. At 1140px and wider the analysis action and status sit alongside the captured readings and live values. When a row runs out of width, a label truncates or shortens; a control is never hidden or removed.
 
 The direction contract planned a 208px hero and 72px tiles; the build settled on 200px and 76px, and the build is the record.
 
@@ -365,7 +365,7 @@ Corners are tight and mechanical: 2px on every control (buttons, toggles, segmen
 ### Buttons
 Tactile, compact, and quiet except for the one that matters.
 - **Shape:** gently squared (2px).
-- **Primary:** amber gradient with Amber Relief and Amber Ink text in the Action style, 40px tall, 8px horizontal padding (176px wide as ANALYZE, with a 16px waveform icon). During capture the primary becomes a recessed readout with a muted amber fill showing elapsed time. WAITING calls for playback or signal. LISTENING shows progress. TAILORING keeps the fill full until fitting finishes. These busy states have a steady surface on hover and press. ANALYZE AGAIN becomes a graphite action beside the comparison button. CANCEL stops listening. The primary button accepts a new capture once tailoring finishes.
+- **Primary** uses the amber gradient with Amber Relief and Amber Ink text, 40px tall and 160px wide for ANALYZE. The waveform icon is 16px. During capture, the primary becomes a recessed readout. WAITING calls for playback or signal. LISTENING shows progress. CANCEL stops listening. TAILORING advances with the completed render passes. Busy states stay steady on hover and press. ANALYZE AGAIN becomes a graphite action beside the comparison button.
 - **Secondary:** the library default: button gradient (#232327 to #1a1a1d), Relief Up, Paper White text, 28px. The 40px variant pairs ANALYZE AGAIN and HEAR MATCHED MIX after capture.
 - **Ghost:** a darker gradient (#1c1c1f to #151517) with Relief Up and Paper White text in Label Strong (REAPPLY, CANCEL and slot copy). The copy control shows its direction and briefly confirms completion.
 - **Icon:** button gradient, Muted Zinc glyph, 32px square (previous and next goal, undo, redo and play).
@@ -379,7 +379,7 @@ Copy A into B or B into A in one press. Slot tooltips identify the goal and whet
 
 Apply goals, REAPPLY and ANALYZE directly. LOAD REFERENCE opens the native chooser. Choosing CURRENT preserves edits. When the engine replaces edited settings, show the applied action and an inline UNDO in the analysis status row once matching finishes. Keep the notice for seven seconds, pausing while the button has focus or the pointer. The next edit, goal, slot change, comparison or history action clears it. UNDO uses the same history as the header and restores settings. The captured audio and reference file live outside this history.
 
-After a fit, use the 24px header of the readings well for LAST FIT. Show the largest EQ move and PUNCH as before → after pairs. Label the absolute gain LIMIT GAIN. The chevron opens the BEFORE / AFTER table below its trigger, leaving 8px clear at the bottom of the window. Keep the column headings visible while the rows scroll by wheel or keyboard. Group rows in signal order. Combine each EQ band’s type, frequency and gain, adding Q for a move of at least 0.05. Pair GLUE mode with amount and use the STEREO editor’s band names. The capture duration sits beside the loudness difference. Keep the last fit separate from later manual moves and restore it with its slot or history step.
+After a fit, use the 24px header of the readings well for LAST FIT. Show the largest EQ move and PUNCH as before → after pairs. Label the absolute gain LIMIT GAIN. The chevron opens the BEFORE / AFTER table below its trigger, leaving 8px clear at the bottom of the window. Keep the column headings visible while the rows scroll by wheel or keyboard. Group rows in signal order. Combine each EQ band’s type, frequency and gain, adding Q for a move of at least 0.05. Pair GLUE mode with amount and use the STEREO editor’s band names. The capture duration sits beside the mastering steps. Keep the last fit separate from later manual moves and restore it with its slot or history step.
 
 ### Toggles and LEDs
 - **Style:** a 28px button with a 5px LED and a Label Strong caption (ON, TRUE PEAK, SC 250 Hz). Off: button gradient, Dark LED, Muted Zinc text. On: Lit Graphite gradient, Paper White LED, Signal White text.
@@ -442,7 +442,8 @@ Align controls with the top of each editor, below the loudness rail in LIMIT. At
 - **Footer IN / OUT:** an 84 × 10px Display Black track with a Meter Well; the short-term bar inset 2px top and bottom (Mix Grey-Blue for IN, Master Teal for OUT) on a -36 to 0 scale; a 2px Signal White channel peak tick that falls 20 dB per second and turns Clip Red at -0.1 dBFS or above. Integrated LUFS use 11px Geist Mono tabular figures. RESET METERS restarts the readings.
 - **Gain-reduction history:** six seconds at 30 fps in a Display Black well. A #2a2a30 area and a 1.5px Paper White trace hang from the top for a cut and rise from the floor for a boost. Grid lines and 10px Muted Zinc labels mark equal 2 dB intervals. The 28px heading gives the measured change, duration and current dB reading. Only draw samples received from the engine.
 - **Readings strip:** a sunken Display Black row of 3-4 cells, each a Label over a Readout with its unit.
-- **Checks** use distinct marks. A filled teal dot passes, a hollow red ring with a red label flags a problem and a grey dash waits. Checks wait for a settled result and a playing master. They pause during BYPASS. A failing check supplies a short explanation and next step in the status row. Peak problems come first. The list retains details for hover and screen readers. Only task changes are announced live.
+- **Mastering steps** follow GOAL → ANALYZE → LISTEN → REFINE (optional). Underline the current step and set it in white. Keep ANALYZE in place while listening. Show the current fit stage and an estimated time remaining based on completed passes.
+- **Capture verdict** belongs to the last settled render. Pair its status with one next action. Peak and loudness issues take priority. The readings compare MIX → MASTER or FIT → EDIT on the same captured music. SHOW IN EQ selects a band and outlines the measured frequency zone. LIVE shows the monitored loudness, low side level, phase and limiter reduction. Keep these values neutral through a breakdown or meter reset. Only task changes are announced live.
 - **Loudness goal scale (LIMIT):** 11px stops on a Seam line. The chosen stop is Signal White with a black 1px ring and the rest are hollow Quiet Zinc rings. Above the stops, an 8px diamond tracks the monitored output over the last 3 seconds. A 2px tick marks the loudest output since meter reset. The legend names the monitored signal and the maximum. STREAMING and CLUB sit at opposite ends of the value row.
 
 ## Do's and Don'ts
@@ -452,7 +453,7 @@ Align controls with the top of each editor, below the loudness rail in LIMIT. At
 - **Do** show "on" with a white LED, the Lit Graphite gradient (#34343b to #26262b) and Signal White text.
 - **Do** draw every measurement in a sunken Display Black (#0a0a0c) well with Relief Down, and raise every control with Relief Up.
 - **Do** keep the music tones to their meanings: Master Teal (#2fc6b4) the master, Mix Grey-Blue (#8e97ab) the mix, Goal Slate the goal, Clip Red (#f87171) a problem.
-- **Do** mark a failing check by shape as well as colour (a hollow ring), never by colour alone.
+- **Do** name the problem and the next step alongside any warning colour.
 - **Do** set labels in Geist Mono, uppercase, tracked 0.1-0.16em, and every changing number in tabular figures.
 - **Do** step disabled and switched-off states down to Disabled Zinc (#93939d).
 - **Do** give every chain tile a live micro-readout of its stage, redrawn from the meters.

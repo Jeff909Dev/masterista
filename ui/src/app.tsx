@@ -43,6 +43,12 @@ function Shell() {
     const tab = new URLSearchParams(window.location.search).get("tab");
     return MODULES.find((m) => m === tab) ?? "eq";
   });
+  const [band, setBand] = useState(3);
+  const [zone, setZone] = useState<number>();
+  const selectBand = (next: number) => {
+    setBand(next);
+    if (next !== band) setZone(undefined);
+  };
   useSpacePassthrough();
   if (!state) {
     return <div className="flex h-full items-center justify-center font-mono text-[11px] tracking-[0.14em] text-[var(--muted)]">CONNECTING</div>;
@@ -53,7 +59,17 @@ function Shell() {
       <GoalBar state={state} />
       <section aria-label="Loudness and analysis" className="flex h-[200px] shrink-0 items-center gap-5 px-4">
         <LoudnessDial goal={goalLufs(state)} source={state.compare ? (state.analysis.result && !state.analysis.matching ? "MATCHED MIX" : "MIX") : state.analysis.result ? "MASTER" : "OUTPUT"} />
-        <AnalyzePanel state={state} />
+        <AnalyzePanel state={state} inspect={(stage, node) => {
+          setModule(stage);
+          if (node) {
+            setBand(node.band);
+            setZone(node.hz);
+          }
+          requestAnimationFrame(() => {
+            const selector = node ? `[data-band="${node.band}"]` : "#tab-limit";
+            document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+          });
+        }} />
       </section>
       <ChainRow state={state} selected={module} onSelect={setModule} />
       <main
@@ -63,7 +79,10 @@ function Shell() {
         className="m-3 mt-2 min-h-0 flex-1 rounded-[var(--stp-radius-lg)] p-3"
         style={{ backgroundImage: "var(--stp-panel-grad)", boxShadow: "var(--stp-relief-up)" }}
       >
-        <Editor module={module} state={state} />
+        {module === "eq"
+          ? <EqEditor state={state} selected={band} onSelect={selectBand}
+              zone={zone === state.analysis.verdict?.worst?.hz && band === state.analysis.verdict?.worst?.band ? zone : undefined} />
+          : <Editor module={module} state={state} />}
       </main>
       <Footer state={state} />
     </div>
@@ -77,9 +96,8 @@ function watchHeight(update: () => void) {
   return () => tall.removeEventListener("change", update);
 }
 
-function Editor({ module, state }: { module: ModuleId; state: EngineState }) {
+function Editor({ module, state }: { module: Exclude<ModuleId, "eq">; state: EngineState }) {
   const showSpectrum = useSyncExternalStore(watchHeight, () => tall.matches);
-  if (module === "eq") return <EqEditor state={state} />;
   const Stage = editors[module];
   return (
     <div className="flex h-full flex-col gap-3">

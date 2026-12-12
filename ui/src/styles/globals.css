@@ -151,20 +151,20 @@
 
 .analysis-panel {
   display: grid;
-  grid-template: "action" 40px "status" 18px "delta" 30px "readings" auto "checks" 16px / minmax(0, 1fr);
+  grid-template: "path" 16px "action" 40px "status" 48px "readings" 64px "checks" 16px / minmax(0, 1fr);
   align-items: center;
-  row-gap: 4px;
+  row-gap: 2px;
 }
 
+.analysis-path { grid-area: path; }
 .analysis-action { grid-area: action; }
-.analysis-delta { grid-area: delta; }
 .analysis-status { grid-area: status; }
 .analysis-readings { grid-area: readings; }
 .analysis-checks { grid-area: checks; }
 
-@media (min-width: 1040px) {
+@media (min-width: 1140px) {
   .analysis-panel {
-    grid-template: "action readings" 40px "status readings" 36px "delta checks" 30px / minmax(340px, 0.8fr) minmax(0, 1fr);
+    grid-template: "path readings" 16px "action readings" 40px "status checks" 48px / minmax(432px, 1fr) minmax(452px, 1.15fr);
     gap: 8px 24px;
   }
 }

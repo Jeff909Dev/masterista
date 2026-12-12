@@ -1,4 +1,4 @@
-import { MODULES, EVENT_HOVER, EVENT_METERS, EVENT_SPECTRUM, EVENT_STATE, NATIVE_COMMAND, type Command, type CommandResult, type HostHover } from "@shared/contract";
+import { EQ_BANDS, MODULES, EVENT_HOVER, EVENT_METERS, EVENT_SPECTRUM, EVENT_STATE, NATIVE_COMMAND, type Command, type CommandResult, type HostHover } from "@shared/contract";
 import type { Engine, EngineEventMap, EngineEventName, Unsubscribe } from "./types";
 
 /**
@@ -46,6 +46,17 @@ const isFit = (v: unknown) => {
   });
 };
 
+const isMeasurement = (m: unknown) => isRecord(m) &&
+  ["maxShortTerm", "target", "truePeak", "ceiling", "psr", "toneMatch"].every(k => isNumber(m[k]));
+function isVerdict(v: unknown) {
+  if (v === null) return true;
+  if (!isRecord(v) || !isMeasurement(v.master) || !(v.fit === null || isMeasurement(v.fit))) return false;
+  const w = v.worst;
+  return w === null || (isRecord(w) && isNumber(w.hz) && w.hz > 0 && isNumber(w.excessDb) && isNumber(w.bandGainDb) &&
+    isNumber(w.band) && Number.isInteger(w.band) && w.band >= 1 && w.band <= EQ_BANDS &&
+    typeof w.cause === "string" && ["edit", "locked", "off", "limit", "sparse", "mix", "balance"].includes(w.cause));
+}
+
 const isHit = (v: unknown) => v === null || (isRecord(v) && isNumber(v.sequence) && isNumber(v.ms) &&
   v.ms > 0 && isNumbers(v.inputDb, 150) && isNumbers(v.outputDb, 150));
 
@@ -59,7 +70,9 @@ export const EVENT_GUARDS: { [E in EngineEventName]: (p: unknown) => p is Engine
     isRecord(p.preset) &&
     typeof p.preset.id === "string" &&
     isRecord(p.analysis) &&
-    typeof p.analysis.phase === "string" &&
+    typeof p.analysis.phase === "string" && isNumber(p.analysis.progress) && isVerdict(p.analysis.verdict) &&
+    (p.analysis.stage === null || p.analysis.stage === "eq" || p.analysis.stage === "dynamics" || p.analysis.stage === "loudness") &&
+    (p.analysis.remainingSeconds === null || isNumber(p.analysis.remainingSeconds)) &&
     isRecord(p.target) &&
     isNumbers(p.target.tone, 31) &&
     isRecord(p.locks) && isFit(p.lastFit) &&

@@ -42,6 +42,7 @@ namespace
 {
     constexpr int kChunk = 32;
     constexpr double kLookaheadMs = 1.5;
+    constexpr double kFastReleaseMs = 30;
 
     double coeffFor (double sampleRate, double ms) { return std::exp (-1.0 / (sampleRate * ms * 0.001)); }
 
@@ -217,7 +218,8 @@ struct MasterChain::Impl
     std::array<std::array<Svf, 2>, kEqBands> eq {};
     struct BandState { double logFreq = 0, gain = 0, logQ = 0; bool on = false; double onAmount = 0; };
     std::array<BandState, kEqBands> bandState {};
-    double eqOnAmount = 1, chunkCoeff = 0;
+    double chunkCoeff = 0;
+    Smoothed eqWet;
 
     // PUNCH.
     double fastEnv = 0, slowEnv = 0, punchGain = 1;
@@ -227,8 +229,7 @@ struct MasterChain::Impl
     // GLUE.
     Svf glueHp[1];
     double glueMs = 0, glueMsCoeff = 0, glueGr = 0;
-    Smoothed glueMix, glueThresh;
-    GlueMode glueModeNow = GlueMode::light;
+    Smoothed glueMix, glueThresh, glueMakeup;
 
     // STEREO: a Linkwitz-Riley tree on the side, its all-passes on the mid and on the lower bands, so
     // every band and the mid share one phase and the image stays where it was at unity.
@@ -256,12 +257,20 @@ struct MasterChain::Impl
     int lookahead = 1;
     Delay bypassDelayL, bypassDelayR;   // the limiter's path when LIMIT is off, so latency never moves
 
-    std::vector<float> scratchL, scratchR;
+    std::array<float, kChunk> dryL {}, dryR {};
+    int truePeakTail = 0, truePeakHold = 0;
+    enum class State { empty, primed, running };
+    State state = State::empty;
+    int restart = 0;
+    float lastL = 0, lastR = 0, tailL = 0, tailR = 0;
 
-    void prepare (double sampleRate, int maxBlock)
+    int latency() const noexcept { return osLatency + peakDelay + lookahead; }
+
+    void prepare (double sampleRate)
     {
         rate = sampleRate;
         chunkCoeff = coeffFor (sampleRate / kChunk, 30);
+        eqWet.prepare (rate, 30);
         fastAtt = coeffFor (rate, 0.5); fastRel = coeffFor (rate, 40);
         slowAtt = coeffFor (rate, 20); slowRel = coeffFor (rate, 90);
         punchSmooth = coeffFor (rate, 1.0);
@@ -269,6 +278,7 @@ struct MasterChain::Impl
         glueMsCoeff = coeffFor (rate, 5);
         glueMix.prepare (rate, 30);
         glueThresh.prepare (rate, 50);
+        glueMakeup.prepare (rate, 50);
         glueHp[0].set (BandType::lowCut, 250, 0, 0.707, rate);
         for (size_t b = 0; b < splits.size(); ++b)
         {
@@ -297,7 +307,9 @@ struct MasterChain::Impl
         const int budget = legacyFirDelay + TruePeak::kDelay + legacyLookahead;
         constexpr int innerFirDelay = 7; // (31 + 27 - 2) / 8 host samples
         compactDetector = budget - legacyFirDelay - innerFirDelay - LimiterPeak::radius < 8;
-        oversampling = std::make_unique<Oversampler> (2, 1, fir, true, true);
+        // The extra pair carries unity audio through the same linear-phase filters as
+        // DRIVE. This keeps both the original bypass response and its exact timing.
+        oversampling = std::make_unique<Oversampler> (4, 1, fir, true, true);
         if (! compactDetector)
             // The 2x stream has no wanted content above host Nyquist. A broad transition
             // here gives an integer group delay with the original outer FIR untouched.
@@ -323,14 +335,21 @@ struct MasterChain::Impl
         // kick decays so the following bass note sees less linked reduction.
         bodyAttack = coeffFor (rate, 35);
         bodyRelease = coeffFor (rate, 25);
-        fastRelease = coeffFor (rate, 30);
-        scratchL.assign ((size_t) std::max (maxBlock, kChunk), 0.0f);
-        scratchR.assign ((size_t) std::max (maxBlock, kChunk), 0.0f);
+        fastRelease = coeffFor (rate, kFastReleaseMs);
+        // Keep true-peak protection through the pending FIR audio and one
+        // fast release when switching back to sample-peak detection.
+        truePeakHold = osLatency + peakDelay + (int) std::lround (rate * kFastReleaseMs * 0.001);
         reset();
     }
 
     void reset()
     {
+        // If the host restarts a live stream, bridge the emptied delay lines.
+        restart = 0;
+        tailL = state == State::running ? lastL : 0;
+        tailR = state == State::running ? lastR : 0;
+        state = State::empty;
+        truePeakTail = 0;
         for (auto& band : eq)
             for (auto& f : band)
                 f.reset();
@@ -368,21 +387,27 @@ struct MasterChain::Impl
 
     void snapTo (const ChainSettings& s)
     {
+        // A live preset change must go through the ramps in process(), including
+        // when there is still audio from the previous preset in the delay lines.
+        if (state == State::running)
+            return;
+        state = State::primed;
         presence.reset();
         for (size_t b = 0; b < (size_t) kEqBands; ++b)
         {
             const auto& band = s.bands[b];
             bandState[b] = { std::log (band.freq), band.gain, std::log (band.q), band.on, band.on ? 1.0 : 0.0 };
         }
-        eqOnAmount = s.eqOn ? 1 : 0;
+        eqWet.snap (s.eqOn ? 1 : 0);
         punchAmount.snap (s.punchOn ? s.punch : 0);
         glueMix.snap (s.glueOn && s.glueAmount > 0 ? 1 : 0);
         glueThresh.snap (glueThreshold (s.glueRef, s.glueAmount));
+        glueMakeup.snap (glueGainDb (s.glueRef, glueThresh.target, glueShape (s.glueMode)));
         for (size_t b = 0; b < side.size(); ++b)
             side[b].snap (s.stereoOn ? sideGain (s.sideDb[b]) : 1.0);
         stereoMix.snap (s.stereoOn ? 1 : 0);
-        gain.snap (s.limitOn ? fromDb (s.gainDb) : 1.0);
-        drive.snap (s.limitOn ? s.drive : 0);
+        gain.snap (fromDb (s.gainDb));
+        drive.snap (s.drive);
         ceiling.snap (fromDb (s.ceilingDb - 0.05));
         limitMix.snap (s.limitOn ? 1 : 0);
         updateEq (s, true);
@@ -391,8 +416,6 @@ struct MasterChain::Impl
     void updateEq (const ChainSettings& s, bool snap)
     {
         const double k = snap ? 0.0 : chunkCoeff;
-        const double eqTarget = s.eqOn ? 1.0 : 0.0;
-        eqOnAmount = eqTarget + (eqOnAmount - eqTarget) * k;
         for (size_t b = 0; b < (size_t) kEqBands; ++b)
         {
             const auto& band = s.bands[b];
@@ -407,38 +430,61 @@ struct MasterChain::Impl
             st.onAmount = onTarget + (st.onAmount - onTarget) * k;
             if (std::abs (st.onAmount - onTarget) < 1e-4)
                 st.onAmount = onTarget;
-            const double amount = st.onAmount * eqOnAmount;
+            const double amount = st.onAmount;
             for (auto& f : eq[b])
             {
                 if (shaped)
                     f.set (type, std::exp (st.logFreq), st.gain * amount, std::exp (st.logQ), rate);
                 else if (amount > 1e-4)
-                    // A cut fades in by sliding from the edge of the band toward its frequency.
+                {
+                    // Even at 10 Hz the cut has phase shift. Fade its contribution
+                    // as well as sliding the frequency, avoiding a step at bypass.
                     f.set (type, type == BandType::lowCut ? std::exp (std::log (10.0) + (st.logFreq - std::log (10.0)) * amount)
                                                          : std::exp (std::log (rate * 0.49) + (st.logFreq - std::log (rate * 0.49)) * amount),
                            0, std::exp (st.logQ), rate);
+                    f.m1 *= amount;
+                    f.m2 *= amount;
+                }
                 else
                     f.setFlat();
             }
         }
     }
 
-    void process (float* l, float* r, int n, const ChainSettings& s, ChainMeters& meters)
+    enum class Input { live, record, replay };
+
+    template<Input input>
+    void process (float* l, float* r, int n, const ChainSettings& s, ChainMeters& meters, PreGain* cache)
     {
+        if (n <= 0)
+            return;
+        if (state == State::empty)
+        {
+            // Live playback has no explicit snapTo. Start with the requested
+            // protection already engaged, fading in as the delay fills.
+            snapTo (s);
+            restart = 2 * latency();
+        }
+        state = State::running;
+        if (s.truePeak)
+            truePeakTail = truePeakHold;
         // Targets for the per-sample smoothers.
+        eqWet.target = s.eqOn ? 1 : 0;
         punchAmount.target = s.punchOn ? s.punch : 0;
         glueMix.target = s.glueOn && s.glueAmount > 0 ? 1 : 0;
         glueThresh.target = glueThreshold (s.glueRef, s.glueAmount);
+        // A/B can change the reference and ratio at once. Smooth the makeup
+        // computed with the matching threshold instead of pairing a new
+        // reference with the previous slot's moving threshold.
+        const auto shape = glueShape (s.glueMode);
+        glueMakeup.target = glueGainDb (s.glueRef, glueThresh.target, shape);
         for (size_t b = 0; b < side.size(); ++b)
             side[b].target = sideGain (s.sideDb[b]);
         stereoMix.target = s.stereoOn ? 1 : 0;
-        gain.target = s.limitOn ? fromDb (s.gainDb) : 1.0;
-        drive.target = s.limitOn ? s.drive : 0;
+        gain.target = fromDb (s.gainDb);
+        drive.target = s.drive;
         ceiling.target = fromDb (s.ceilingDb - 0.05);
         limitMix.target = s.limitOn ? 1 : 0;
-        if (s.glueMode != glueModeNow)
-            glueModeNow = s.glueMode;
-        const auto shape = glueShape (glueModeNow);
         const double glueAtt = coeffFor (rate, shape.attackMs), glueRel = coeffFor (rate, shape.releaseMs);
 
         float glueMax = 0, limitMax = 0;
@@ -448,17 +494,36 @@ struct MasterChain::Impl
             const int m = std::min (kChunk, n - start);
             float* L = l + start;
             float* R = r + start;
-            updateEq (s, false);
+            if constexpr (input != Input::replay)
+                updateEq (s, false);
 
             for (int i = 0; i < m; ++i)
             {
+                if constexpr (input == Input::replay)
+                {
+                    const auto& sample = cache[start + i];
+                    // The bypass pair stays at unity, as on the live path.
+                    dryL[(size_t) i] = (float) sample[0];
+                    dryR[(size_t) i] = (float) sample[1];
+                    const double gg = gain.next();
+                    L[i] = (float) (sample[0] * gg);
+                    R[i] = (float) (sample[1] * gg);
+                    continue;
+                }
                 double x0 = L[i], x1 = R[i];
 
-                // EQ.
+                // EQ. Keep filter history warm and fade the module per sample.
+                // Switching a cut by frequency alone would jump in phase at 10 Hz.
                 for (size_t b = 0; b < (size_t) kEqBands; ++b)
                 {
                     x0 = eq[b][0].process (x0);
                     x1 = eq[b][1].process (x1);
+                }
+                const double em = eqWet.next();
+                if (em != 1)
+                {
+                    x0 = em * x0 + (1 - em) * L[i];
+                    x1 = em * x1 + (1 - em) * R[i];
                 }
 
                 // PUNCH: the gap between a fast and a slow envelope marks the attacks.
@@ -492,7 +557,7 @@ struct MasterChain::Impl
                 const double levelDb = 10 * std::log10 (glueMs + 1e-12) + 3.0;
                 const double target = gm * glueGainDb (levelDb, th, shape);
                 glueGr = target + (glueGr - target) * (target < glueGr ? glueAtt : glueRel);
-                const double makeup = -gm * 0.6 * glueGainDb (s.glueRef, th, shape);
+                const double makeup = -gm * 0.6 * glueMakeup.next();
                 const double g = fromDb (glueGr + makeup);
                 x0 *= g;
                 x1 *= g;
@@ -516,7 +581,13 @@ struct MasterChain::Impl
                     x1 = sm * (M2 - S2) + (1 - sm) * x1;
                 }
 
-                // GAIN.
+                if constexpr (input == Input::record)
+                    cache[start + i] = { x0, x1 };
+
+                // Only the wet pair sees GAIN and DRIVE. Keep the limiter warm
+                // even in bypass so either direction can fade from any sample.
+                dryL[(size_t) i] = (float) x0;
+                dryR[(size_t) i] = (float) x1;
                 const double gg = gain.next();
                 L[i] = (float) (x0 * gg);
                 R[i] = (float) (x1 * gg);
@@ -524,8 +595,8 @@ struct MasterChain::Impl
 
             // DRIVE: oversampled tanh. Always through the oversampler, so the latency never moves.
             {
-                float* channels[] = { L, R };
-                juce::dsp::AudioBlock<float> block (channels, 2, (size_t) m);
+                float* channels[] = { L, R, dryL.data(), dryR.data() };
+                juce::dsp::AudioBlock<float> block (channels, 4, (size_t) m);
                 auto up = oversampling->processSamplesUp (block);
                 const int um = (int) up.getNumSamples();
                 for (int i = 0; i < um; ++i)
@@ -542,8 +613,7 @@ struct MasterChain::Impl
                 oversampling->processSamplesDown (block);
             }
 
-            // Detect after DRIVE. Reconstruct and limit the result below,
-            // keeping an untouched copy for the LIMIT bypass.
+            // Detect after DRIVE. Reconstruct and limit only the wet pair.
             const double amount = s.eqOn && s.limitOn ? std::min (1.0, s.eqMix) : 0;
             const bool detect = presence.needed (s.presenceRatio > 0 && rate >= 16000);
             // LIMIT: lookahead brickwall on the (true) peaks, instant attack, smooth release.
@@ -551,7 +621,7 @@ struct MasterChain::Impl
             {
                 const double lm = limitMix.next();
                 const double c = ceiling.next();
-                const float by0 = bypassDelayL.push (L[i]), by1 = bypassDelayR.push (R[i]);
+                const float by0 = bypassDelayL.push (dryL[(size_t) i]), by1 = bypassDelayR.push (dryR[(size_t) i]);
                 float in0 = L[i], in1 = R[i];
                 if (detect)
                     presence.process (in0, in1, s.presenceRatio, amount);
@@ -560,8 +630,13 @@ struct MasterChain::Impl
                     ? std::max (shortPeak[0].push (in0), shortPeak[1].push (in1))
                     : std::max (peak[0].push (in0, peakKernel), peak[1].push (in1, peakKernel));
                 const float a0 = alignDelay[0].push (in0), a1 = alignDelay[1].push (in1);
-                const double pk = s.truePeak ? truePk : std::max (std::abs (a0), std::abs (a1));
-                const double required = pk > c ? c / pk : 1.0;
+                const double pk = truePeakTail > 0 ? truePk : std::max (std::abs (a0), std::abs (a1));
+                if (! s.truePeak && truePeakTail > 0)
+                    --truePeakTail;
+                // On a drop start the lookahead ramp immediately, but leave the
+                // output clamp smooth for samples already in the audio delay.
+                const double threshold = std::min (c, ceiling.target);
+                const double required = pk > threshold ? threshold / pk : 1.0;
                 // A short peak takes the fast path. Repeated bass crests charge the slower
                 // envelope, keeping gain steady through the intervening zero crossings.
                 const double held = bodyHold.push (required);
@@ -576,12 +651,23 @@ struct MasterChain::Impl
                 y1 = std::clamp (y1, -c, c);
                 L[i] = (float) (lm * y0 + (1 - lm) * by0);
                 R[i] = (float) (lm * y1 + (1 - lm) * by1);
+                if (restart > 0)
+                {
+                    // Fade the last output to zero while the delay refills, then
+                    // bring in the first new samples. Never replay buffered audio.
+                    const double t = (double) --restart / latency() - 1;
+                    const double fade = t * t * (3 - 2 * std::abs (t));
+                    L[i] = (float) (fade * (t > 0 ? tailL : L[i]));
+                    R[i] = (float) (fade * (t > 0 ? tailR : R[i]));
+                }
                 if (lm == 1)
                     leastGain = std::min (leastGain, g);
                 else if (lm > 0)
                     limitMax = std::max (limitMax, (float) (-toDb (std::max (g, 1e-6)) * lm));
             }
         }
+        lastL = l[n - 1];
+        lastR = r[n - 1];
         meters.presenceDb = (float) presence.reduction;
         meters.glueGrDb = std::max (meters.glueGrDb, glueMax);
         meters.limitGrDb = std::max ({ meters.limitGrDb, limitMax, (float) -toDb (std::max (leastGain, 1e-6)) });
@@ -592,10 +678,10 @@ struct MasterChain::Impl
 MasterChain::MasterChain() : impl (std::make_unique<Impl>()) {}
 MasterChain::~MasterChain() = default;
 
-void MasterChain::prepare (double sampleRate, int maxBlock)
+void MasterChain::prepare (double sampleRate, int /*maxBlock*/)
 {
-    impl->prepare (sampleRate, maxBlock);
-    latencySamples = impl->osLatency + impl->lookahead + impl->peakDelay;
+    impl->prepare (sampleRate);
+    latencySamples = impl->latency();
 }
 
 void MasterChain::reset()
@@ -607,7 +693,16 @@ void MasterChain::snapTo (const ChainSettings& s) { impl->snapTo (s); }
 
 void MasterChain::process (float* left, float* right, int n, const ChainSettings& s, ChainMeters& meters) noexcept
 {
-    impl->process (left, right, n, s, meters);
+    impl->process<Impl::Input::live> (left, right, n, s, meters, nullptr);
+}
+
+void MasterChain::processOffline (float* left, float* right, int n, const ChainSettings& s, PreGain* cache, bool replay)
+{
+    ChainMeters unused;
+    if (replay)
+        impl->process<Impl::Input::replay> (left, right, n, s, unused, cache);
+    else
+        impl->process<Impl::Input::record> (left, right, n, s, unused, cache);
 }
 
 } // namespace mst

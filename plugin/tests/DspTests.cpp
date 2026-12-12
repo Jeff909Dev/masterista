@@ -167,6 +167,47 @@ TEST ("chain: neutral settings leave a mix as it was, only delayed")
     CHECK (10 * std::log10 (err / sig) < -30);
 }
 
+TEST ("chain: rapid LIMIT reversals null against aligned unity and continuously limited paths")
+{
+    const auto input = test::pink (0.32, 1, lab::rate, 37);
+    auto s = neutral();
+    s.ceilingDb = -0.5;
+    const auto dry = lab::process (input, s);
+    CHECK (dry.meters.limitGrDb == 0);
+    s.gainDb = 24.6;
+    s.drive = 0.35;
+    const auto wet = lab::process (input, s);
+    CHECK (wet.meters.limitGrDb > 1);
+    for (int block : { 32, 512, 2048 })
+    {
+        MasterChain chain;
+        chain.prepare (lab::rate, block);
+        s.limitOn = false;
+        chain.snapTo (s);
+        auto x = input;
+        ChainMeters meters;
+        Smoothed mix;
+        mix.prepare (lab::rate, 20);
+        double error = 0;
+        for (int i = 0; i < x.size(); i += block)
+        {
+            const int n = std::min (block, x.size() - i);
+            s.limitOn = (i / block) % 2 != 0;
+            chain.process (x.left.data() + i, x.right.data() + i, n, s, meters);
+            mix.target = s.limitOn ? 1 : 0;
+            for (int j = i; j < i + n; ++j)
+            {
+                const double m = mix.next();
+                const auto k = (size_t) j;
+                const double l = m * wet.audio.left[k] + (1 - m) * dry.audio.left[k];
+                const double r = m * wet.audio.right[k] + (1 - m) * dry.audio.right[k];
+                error = std::max ({ error, std::abs (x.left[k] - l), std::abs (x.right[k] - r) });
+            }
+        }
+        CHECK (error < 1e-7);
+    }
+}
+
 TEST ("chain: the limiter holds the true-peak ceiling with 18 dB of gain")
 {
     MasterChain chain;

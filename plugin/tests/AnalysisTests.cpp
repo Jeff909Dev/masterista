@@ -400,3 +400,41 @@ TEST ("assistant: club low mids follow a dip without lifting its balanced upper 
         }
     }
 }
+
+TEST ("verdict: measured output is the real chain with the rounded gain, including the settling pass")
+{
+    const auto section = demoSection (44100, 4);
+    const auto a = analyseSection (section);
+    const auto& goal = *library().find ("house/balanced");
+    std::set<FitStage> stages;
+    const auto result = tailor (section, a, goal, suggest (a, goal, {}, {}), -7, true,
+                                [&] (FitStage stage, int) { stages.insert (stage); });
+    CHECK (stages.size() == 3);
+    const auto direct = tailor (section, a, goal, result.settings, -7, false, {}, true);
+    CHECK (direct.measured.tone == result.measured.tone);
+    CHECK (direct.measured.truePeak == result.measured.truePeak);
+    CHECK (direct.measured.maxShortTerm == result.measured.maxShortTerm);
+    NEAR (result.measured.psr, result.measured.truePeak - result.solution.achieved, 1e-10);
+}
+
+TEST ("verdict: cap, sparse mix, lock and edits have different evidence")
+{
+    Preset goal;
+    SectionAnalysis mix;
+    MasterMeasurement m;
+    ChainSettings s;
+    s.bands[1] = { true, 80, 3, 0.7 };
+    CHECK (! assessMaster (m, mix, goal, s, {}).worst);
+    const auto flat = m;
+    for (size_t t = 3; t <= 5; ++t)
+        m.tone[t] = mix.tone[t] = -10;
+    const auto v = assessMaster (m, mix, goal, s, {});
+    CHECK (v.master.toneMatch > 0 && v.master.toneMatch < 100);
+    CHECK (v.worst && v.worst->cause == "limit" && v.worst->band == 2 && v.worst->excessDb < 0);
+    s.bands[1].gain = 1;
+    CHECK (assessMaster (m, mix, goal, s, {}).worst->cause == "sparse");
+    m.eqLocked = true;
+    CHECK (assessMaster (m, mix, goal, s, {}).worst->cause == "locked");
+    CHECK (assessMaster (m, mix, goal, s, flat).worst->cause == "edit");
+    CHECK (assessMaster (m, mix, goal, s, m).worst->cause == "locked");
+}

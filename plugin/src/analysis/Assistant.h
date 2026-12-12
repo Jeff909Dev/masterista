@@ -9,7 +9,9 @@
 #include "Profiles.h"
 #include "Spectrum.h"
 
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -46,7 +48,7 @@ struct Locks
 };
 
 /** The EQ the goal asks for: the target minus the section's balance, with a deadband inside the
-    target's tolerance, at 60 %, clamped to +4 / -6 dB, fitted with the shelves and four bells. */
+    target's tolerance, at 60 %, clamped to +3 / -4 dB, fitted with the shelves and four bells. */
 std::array<EqBand, kEqBands> fitEq (const ThirdCurve& measured, const ThirdCurve& target, double sampleRate);
 
 /** The settings `goal` asks for on this section. The modules in `locks` keep `current`'s; the gain
@@ -67,14 +69,46 @@ GainSolution solveGain (const Section& section, ChainSettings settings, double t
 /** The balance of `section` through the chain with `settings`, dB per third, normalised. */
 ThirdCurve masterTone (const Section& section, const ChainSettings& settings);
 
+struct MasterMeasurement
+{
+    double maxShortTerm = -70, target = -9, truePeak = -96, ceiling = -1, psr = 0;
+    double toneMatch = 0;
+    ThirdCurve tone {}; // retained for comparing the same third after an edit
+    bool eqLocked = false;
+};
+
+struct ToneDeviation
+{
+    double hz = 0, excessDb = 0; // signed distance beyond the nearest edge of the range
+    int band = 0;               // one-based EQ control
+    double bandGainDb = 0;
+    std::string cause;
+};
+
+struct Verdict
+{
+    MasterMeasurement master;
+    std::optional<ToneDeviation> worst;
+    std::optional<MasterMeasurement> fit;
+};
+
+Verdict assessMaster (MasterMeasurement master, const SectionAnalysis& mix, const Preset& goal,
+                      const ChainSettings& settings, const std::optional<MasterMeasurement>& fit);
+
+// Called on the worker at completed render boundaries. The solver is iterative.
+enum class FitStage { eq, dynamics, loudness };
+using FitProgress = std::function<void (FitStage, int)>;
+
 struct Tailored
 {
     ChainSettings settings;
     GainSolution solution;
+    MasterMeasurement measured;
 };
 /** `suggested` (from suggest) made exact for this section: the gain solved for `target` and, with
     `refineEq`, the EQ fitted again for the balance the rest of the chain leaves, then the gain again. */
-Tailored tailor (const Section& section, const SectionAnalysis& a, const Preset& goal, ChainSettings suggested, double target, bool refineEq);
+Tailored tailor (const Section& section, const SectionAnalysis& a, const Preset& goal, ChainSettings suggested, double target,
+                 bool refineEq, const FitProgress& progress = {}, bool measureOnly = false);
 
 /** The presets that ask least of this song, most fitting first, at most three of one family. */
 std::vector<std::string> rankPresets (const SectionAnalysis& a, const Library& lib, int count);

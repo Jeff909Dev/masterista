@@ -41,6 +41,25 @@ namespace
                          { "presetId", slot.hasSettings ? juce::var (juce::String (slot.presetId)) : juce::var() } });
     }
 
+    juce::var measurementVar (const MasterMeasurement& m)
+    {
+        return object ({ { "maxShortTerm", finite (m.maxShortTerm) }, { "target", m.target },
+                         { "truePeak", finite (m.truePeak, -96) }, { "ceiling", m.ceiling },
+                         { "psr", finite (m.psr, 0) }, { "toneMatch", m.toneMatch } });
+    }
+
+    juce::var verdictVar (const std::optional<Verdict>& verdict)
+    {
+        if (! verdict)
+            return {};
+        juce::var worst;
+        if (const auto& w = verdict->worst)
+            worst = object ({ { "hz", w->hz }, { "excessDb", w->excessDb }, { "band", w->band },
+                              { "bandGainDb", w->bandGainDb }, { "cause", juce::String (w->cause) } });
+        return object ({ { "master", measurementVar (verdict->master) }, { "worst", worst },
+                         { "fit", verdict->fit ? measurementVar (*verdict->fit) : juce::var() } });
+    }
+
     juce::var fitVar (const std::optional<LastFit>& fit)
     {
         if (! fit)
@@ -203,6 +222,9 @@ juce::var toVar (const View& view)
         { "presenceArmed", view.presenceArmed },
         { "analysis", object ({ { "phase", phases[(size_t) std::clamp (view.phase, 0, 3)] }, { "progress", view.progress }, { "matching", view.matching },
                                 { "waiting", view.waiting.empty() ? juce::var() : juce::var (juce::String (view.waiting)) },
+                                { "verdict", verdictVar (view.verdict) },
+                                { "stage", view.stage.empty() ? juce::var() : juce::var (juce::String (view.stage)) },
+                                { "remainingSeconds", view.stage.empty() ? juce::var() : juce::var (view.remainingSeconds) },
                                 { "result", result } }) },
         { "target", object ({ { "tone", list (view.targetTone, -60) }, { "tolerance", tolerance }, { "side", side } }) },
         { "locks", juce::var (locks) },

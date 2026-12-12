@@ -117,9 +117,42 @@ export type AnalysisResult = {
   seconds: number;
 };
 
+export type MasterMeasurement = {
+  maxShortTerm: number;
+  target: number;
+  truePeak: number;
+  ceiling: number;
+  psr: number;
+  /** Percentage of the captured master's tonal balance inside the goal's range. */
+  toneMatch: number;
+};
+
+export type ToneDeviation = {
+  hz: number;
+  /** Signed dB outside the goal's tolerance. */
+  excessDb: number;
+  /** One-based EQ control to inspect. */
+  band: number;
+  bandGainDb: number;
+  cause: "edit" | "locked" | "off" | "limit" | "sparse" | "mix" | "balance";
+};
+
+export type Verdict = {
+  master: MasterMeasurement;
+  worst: ToneDeviation | null;
+  /** Frozen assistant settings measured on this same capture. Only present after edits. */
+  fit: MasterMeasurement | null;
+};
+
+export type FitStage = "eq" | "dynamics" | "loudness";
+
 export type Analysis = {
   phase: AnalysisPhase;
-  /** listening: seconds heard of ANALYSIS_SECONDS; solving: 0..1 */
+  /** Only a settled render of the current capture can carry a verdict. */
+  verdict: Verdict | null;
+  stage: FitStage | null;
+  remainingSeconds: number | null;
+  /** Fraction heard or estimated fraction of the fit completed, 0..1. */
   progress: number;
   /** Why it is waiting, if it is: "Press play" while nothing comes in. */
   waiting: string | null;

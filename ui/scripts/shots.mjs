@@ -173,7 +173,7 @@ const SHOTS = [
     const tailoring = p.getByRole('button', { name: 'TAILORING', exact: true })
     await tailoring.waitFor()
     assert.equal(await tailoring.evaluate(el => getComputedStyle(el).filter), 'none')
-    assert.equal(await tailoring.locator(':scope > [aria-hidden]').evaluate(el => el.style.transform), 'scaleX(1)')
+    assert.ok(Number(await p.getByRole('progressbar').getAttribute('aria-valuenow')) < 100)
   } },
   { name: '20-low-cut-min', query: 't=4', size: { width: 680, height: 720 }, act: async (p) => {
     const cut = p.locator('[data-band="1"]')
@@ -206,7 +206,7 @@ const SHOTS = [
     assert.deepEqual(await editor.boundingBox(), before, 'A goal notice must preserve editor geometry')
   } },
   { name: '25-mix-dynamics-help', query: 'analysis=ready&t=4', act: async (p) => {
-    await p.getByText('MIX DYN', { exact: true }).hover()
+    await p.getByText('DYN · dB', { exact: true }).hover()
     await p.getByRole('tooltip').filter({ hasText: 'peak-to-loudness ratio, PSR' }).waitFor()
   } },
   { name: '26-copy-undo', query: 'analysis=ready&t=4', size: min, act: p => copySlot(p) },
@@ -325,7 +325,8 @@ const SHOTS = [
   } },
   { name: '52-live-low-end', query: 'analysis=ready&tab=stereo&t=4', act: async p => {
     await p.locator('[data-param="stereo.1"]').press('End')
-    await p.locator('.analysis-status').filter({ hasText: 'Wide bass' }).waitFor()
+    await p.locator('.analysis-checks').filter({ hasText: 'LOW SIDE' }).waitFor()
+    assert.equal(await p.locator('.analysis-status').filter({ hasText: 'Wide bass' }).count(), 0)
   } },
   ...['punch', 'glue', 'stereo', 'limit'].map((tab, i) => ({
     name: `${53 + i}-max-${tab}`, query: `analysis=ready&tab=${tab}&t=4`, size: max,
@@ -339,7 +340,7 @@ const SHOTS = [
       assert.ok(controls.y - top.y < (tab === 'limit' ? 100 : 30), 'Anchor controls to the top of the editor')
     },
   })),
-  { name: '57-hero-breakpoint', query: 'analysis=ready&t=4', size: { width: 1040, height: 720 } },
+  { name: '57-hero-breakpoint', query: 'analysis=ready&t=4', size: { width: 1140, height: 720 } },
   { name: '58-punch-drag', query: 'analysis=ready&tab=punch&t=4', size: min, act: async p => {
     const dial = p.locator('[data-param="punch.amount"]')
     const box = await dial.boundingBox()
@@ -603,10 +604,12 @@ const scenarios = [
   ['presence-no-amount', `${ready}&presence=armed`, async p => {
     await p.locator('[data-param="eq.mix"]').press('Home')
     await presence(p).filter({ hasText: /PAUSED/ }).waitFor()
+    await p.getByRole('button', { name: 'TRY 100%' }).waitFor()
   }],
   ['presence-eq-off', `${ready}&presence=armed`, async p => {
     await p.getByRole('button', { name: 'Enable EQ' }).click()
     await presence(p).filter({ hasText: /PAUSED/ }).waitFor()
+    await p.getByRole('button', { name: 'TURN EQ ON' }).waitFor()
   }],
   ['slot-different', ready, async p => {
     await slotB(p).click()
@@ -654,6 +657,74 @@ const scenarios = [
     await p.locator('[data-param="punch.amount"]').dblclick()
     await checkHit(p, 0)
   }],
+  ['path-first-run', 't=4&playing=0&preset=house/balanced', async p => {
+    await p.locator('[aria-current="step"]').filter({ hasText: 'GOAL' }).waitFor()
+    await p.getByText('Play the loudest part, then press ANALYZE.', { exact: true }).waitFor()
+  }],
+  ['path-listening', 't=4', async p => {
+    await p.getByRole('button', { name: 'ANALYZE', exact: true }).click()
+    await p.waitForTimeout(1400)
+    await p.getByRole('progressbar', { name: 'Audio captured' }).waitFor()
+  }],
+  ...Object.entries({ eq: 'Fitting the EQ', dynamics: 'Setting dynamics', loudness: 'Matching loudness' }).map(([id, label]) =>
+    [`path-fit-${id}`, `t=4&stage=${id}`, async p => {
+      await p.locator('.analysis-status').getByText(label, { exact: true }).waitFor()
+      const progress = Number(await p.getByRole('progressbar').getAttribute('aria-valuenow'))
+      assert.ok(progress > 0 && progress < 100)
+    }]),
+  ['path-ready', `${ready}&preset=house/balanced`, p => p.locator('.analysis-status').filter({ hasText: 'MASTER READY · Matches House – Balanced' }).waitFor()],
+  ['path-listen', `${ready}&compare=1`, p => p.getByRole('button', { name: 'HEAR MASTER' }).waitFor()],
+  ['path-refine', `${ready}&compare=1`, async p => {
+    await p.getByRole('button', { name: 'HEAR MASTER' }).click()
+    await p.locator('.analysis-status').filter({ hasText: 'You’re done' }).waitFor()
+  }],
+  ['path-one-thing', `${ready}&case=cap`, async p => {
+    await p.locator('.analysis-status').filter({ hasText: '+3 dB limit near 40 Hz' }).waitFor()
+    await p.getByRole('button', { name: 'SHOW IN EQ' }).waitFor()
+  }],
+  ['path-show-eq', `${ready}&case=cap&tab=limit`, async p => {
+    await p.getByRole('button', { name: 'SHOW IN EQ' }).click()
+    await p.locator('[data-zone="40"]').waitFor()
+    await p.locator('[data-band="2"]:focus').waitFor()
+    assert.equal(await p.getByRole('radio', { name: '2', exact: true }).getAttribute('aria-checked'), 'true')
+  }],
+  ...['sparse', 'locked', 'peak', 'saved', 'soft'].map(id => [`path-${id}`, `${ready}&case=${id}`]),
+  ['path-locked-reapply', `${ready}&case=locked`, async p => {
+    await p.getByRole('button', { name: 'Lock EQ', exact: true }).click()
+    assert.equal(await p.getByRole('button', { name: 'REAPPLY', exact: true }).isEnabled(), true)
+  }],
+  ['path-missed', `${ready}&match=missed&tab=limit`, p => p.getByRole('button', { name: 'TRY −8 LUFS' }).waitFor()],
+  ['path-lower-goal', `${ready}&match=missed&tab=limit`, async p => {
+    await p.getByRole('button', { name: 'TRY −8 LUFS' }).click()
+    await p.getByRole('radio', { name: '-8 LUFS', checked: true }).waitFor()
+    await p.locator('.analysis-status').filter({ hasText: 'MASTER READY' }).waitFor()
+  }],
+  ...['helps', 'hurts'].map((name, i) => [`path-edit-${name}`, ready, async p => {
+    for (let k = 0; k < (i ? 3 : 1); k++) await p.locator('[data-band="3"]').press(i ? 'ArrowUp' : 'ArrowDown')
+    await p.locator('.analysis-status').filter({ hasText: i ? 'Tone further from goal' : 'Tone closer to goal' }).waitFor()
+    await p.locator('.analysis-readings').filter({ hasText: i ? '88% → 76%' : '88% → 92%' }).waitFor()
+  }]),
+  ['path-matching', `${ready}&match=pending`],
+  ['path-gain', `${ready}&tab=limit`, async p => {
+    await p.locator('[data-param="limit.gain"]').press('PageDown')
+    await p.getByRole('button', { name: 'MATCH AGAIN' }).waitFor()
+  }],
+  ['path-review-tone', ready, async p => {
+    for (let k = 0; k < 8; k++) await p.locator('[data-band="3"]').press('ArrowUp')
+    await p.locator('.analysis-status').filter({ hasText: 'REVIEW TONE' }).waitFor()
+  }],
+  ['path-breakdown', `${ready}&signal=breakdown`, async p => {
+    const status = p.locator('.analysis-status')
+    await status.filter({ hasText: 'MASTER READY' }).waitFor()
+    const before = await status.textContent()
+    await p.getByRole('button', { name: 'RESET METERS' }).click()
+    await p.locator('.analysis-checks').filter({ hasText: /OUT −2[0-9]/ }).waitFor()
+    assert.equal(await status.textContent(), before)
+  }],
+  ['path-limit-off', ready, async p => {
+    await p.locator('[data-param="limit.on"]').click()
+    await p.getByRole('button', { name: 'TURN LIMIT ON' }).waitFor()
+  }],
 ]
 for (const [i, [name, query, act]] of scenarios.entries())
   for (const [suffix, size] of [['min', min], ['default', undefined], ['max', max]])
@@ -695,8 +766,13 @@ for (const shot of SHOTS) {
     const status = document.querySelector('.analysis-status').getBoundingClientRect()
     const delta = document.querySelector('.analysis-delta').getBoundingClientRect()
     const action = document.querySelector('.analysis-action button').getBoundingClientRect()
-    if (delta.top < status.bottom - 1 || Math.abs(delta.left - action.left) > 1)
-      issues.push('Loudness comparison must sit below the status and align with ANALYZE')
+    if (delta.left < action.right || delta.bottom > status.top + 1)
+      issues.push('Capture readout overlaps ANALYZE or guidance')
+    for (const selector of ['.analysis-path', '.analysis-status', '.analysis-readings', '.analysis-checks', '.analysis-action']) {
+      const row = document.querySelector(selector)
+      if (row.scrollWidth > row.clientWidth + 1 || row.getBoundingClientRect().height > 49 && selector === '.analysis-status')
+        issues.push('Crowded ' + selector)
+    }
     const editor = document.querySelector('#stage-editor')
     const boundary = editor.getBoundingClientRect()
     for (const control of editor.querySelectorAll('button, [role="slider"], canvas, p, dl')) {
@@ -707,7 +783,7 @@ for (const shot of SHOTS) {
     const checks = document.querySelector('.analysis-checks').getBoundingClientRect()
     if (checks.bottom > document.querySelector('[role="tablist"]').getBoundingClientRect().top)
       issues.push('Checks overlap stage tabs')
-    if (document.querySelector('[aria-label="Live output checks"] [tabindex]'))
+    if (document.querySelector('[aria-label="While playing"] [tabindex]'))
       issues.push('A passive live check is in the tab order')
     for (const canvas of document.querySelectorAll('canvas')) {
       const box = canvas.getBoundingClientRect()

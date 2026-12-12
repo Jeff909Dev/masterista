@@ -13,6 +13,7 @@
 
 #include "SoundLab.h"
 
+#include <chrono>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
@@ -394,6 +395,35 @@ int runMeasureCli (int argc, char** argv)
     const std::string mode = argc > 2 ? argv[2] : "probes";
     if (mode == "song" && argc == 6)
         return measureSong (argv[3], argv[4], argv[5]);
+    if (mode == "fit" && argc == 5)
+    {
+        const auto song = readSong (juce::File::getCurrentWorkingDirectory().getChildFile (argv[3]));
+        const auto* preset = library().find (argv[4]);
+        if (! song || ! preset || song->audio.getNumSamples() < 12 * song->rate)
+            return 2;
+        const auto section = loudestSection (*song);
+        const double target = kLoudnessTargets[(size_t) nearestLoudness (preset->loudness)];
+        using Clock = std::chrono::steady_clock;
+        using Ms = std::chrono::duration<double, std::milli>;
+        std::cout << "Hz\tseconds\tanalysis_ms\tfit_ms\ttotal_ms\tgain_db\tLUFS\tdBTP\tPSR\tmatch_pct\tworst_Hz\texcess_dB\tcause\n";
+        for (int i = 0; i < 5; ++i)
+        {
+            const auto start = Clock::now();
+            const auto a = analyseSection (section);
+            const auto smart = rankPresets (a, library(), 10);
+            const auto analysed = Clock::now();
+            const auto fit = tailor (section, a, *preset, suggest (a, *preset, {}, {}), target, true);
+            const auto verdict = assessMaster (fit.measured, a, *preset, fit.settings, {});
+            const auto worst = verdict.worst.value_or (ToneDeviation {});
+            const auto end = Clock::now();
+            std::cout << section.sampleRate << '\t' << section.seconds() << '\t' << Ms (analysed - start).count()
+                      << '\t' << Ms (end - analysed).count() << '\t' << Ms (end - start).count()
+                      << '\t' << fit.solution.gainDb << '\t' << fit.solution.achieved << '\t' << verdict.master.truePeak
+                      << '\t' << verdict.master.psr << '\t' << verdict.master.toneMatch << '\t' << worst.hz
+                      << '\t' << worst.excessDb << '\t' << worst.cause << std::endl;
+        }
+        return 0;
+    }
     if (mode == "survey" && argc > 3)
     {
         // Keep individual anonymous observations. A median of two thirds is
@@ -451,7 +481,7 @@ int runMeasureCli (int argc, char** argv)
     }
     if ((mode != "probes" && mode != "presence") || argc > (mode == "presence" ? 4 : 3))
     {
-        std::cerr << "usage: --measure [probes | presence [ratio] | cpu | thirds <files...> | survey <files...> | song <mix> <master> <goal>]\n";
+        std::cerr << "usage: --measure [probes | presence [ratio] | cpu | fit <mix> <goal> | thirds <files...> | survey <files...> | song <mix> <master> <goal>]\n";
         return 2;
     }
     double ratio = mode == "presence" ? 0.58 : 0;

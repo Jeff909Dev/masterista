@@ -183,8 +183,9 @@ PluginState::Snapshot PluginState::snapshot()
 {
     auto tree = apvts.copyState();
     const std::scoped_lock guard (lock);
-    return { tree, presetId, presetModified.load(), glueRef.load(), presenceRatio.load(), lastFit, solved,
-             captureId, solveMode == SolveMode::fit, solveMode == SolveMode::match || solveDueMs > 0 };
+    return { tree, presetId, presetModified.load(), glueRef.load(), presenceRatio.load(), lastFit, solved, verdict,
+             captureId, solveMode == SolveMode::fit, solveMode == SolveMode::match || (solveDueMs > 0 && dueMode == SolveMode::match),
+             solveMode == SolveMode::measure || (solveDueMs > 0 && dueMode == SolveMode::measure) };
 }
 
 void PluginState::restoreSnapshot (const Snapshot& saved)
@@ -200,6 +201,7 @@ void PluginState::restoreSnapshot (const Snapshot& saved)
         presetId = saved.presetId;
         lastFit = saved.fit;
         solved = saved.captureId == captureId ? saved.solution : std::nullopt;
+        verdict = saved.captureId == captureId ? saved.verdict : std::nullopt;
         louderDb = solved && analysis ? solved->achieved - analysis->maxShortTerm : std::numeric_limits<double>::quiet_NaN();
     }
     presetModified = saved.modified;
@@ -207,7 +209,7 @@ void PluginState::restoreSnapshot (const Snapshot& saved)
         startSolve (SolveMode::fit);
     else if (saved.matching)
         startSolve();
-    else if (analysis && (! solved || std::abs (solved->gainDb - plain (params.gain)) > 1e-4))
+    else if (analysis && (saved.measuring || ! solved || std::abs (solved->gainDb - plain (params.gain)) > 1e-4))
         startSolve (SolveMode::measure);
     bump();
 }
@@ -261,6 +263,8 @@ void PluginState::invalidateSolve()
     ++solveGeneration;
     solveDueMs = -1;
     solveMode.reset();
+    work.reset();
+    hostEdit = false;
 }
 
 void PluginState::cancelJobs()
@@ -356,6 +360,7 @@ void PluginState::parameterChanged (const juce::String& id, float)
     // A move the assistant did not make (the page's or the host's): the preset is now modified.
     // Any thread: the host's automation calls this from the audio thread, so atomics only.
     presetModified = true;
+    hostEdit = true;
 }
 
 void PluginState::setParam (const std::string& id, double value)
@@ -403,6 +408,7 @@ void PluginState::loadPreset (const Preset& preset, const std::string& action)
         applying = false;
     }
     presetModified = false;
+    verdict.reset();
     if (! action.empty())
         recordFit (before, action, false);
     startSolve (SolveMode::fit);
@@ -411,7 +417,10 @@ void PluginState::loadPreset (const Preset& preset, const std::string& action)
 
 void PluginState::startAnalysis()
 {
-    cancelJobs();
+    // A previous edit may still be settling. Let it finish against its own section
+    // while listening so CANCEL can return to measured settings without a UI stall.
+    if (phase == 2)
+        return;
     capture.arm();
     phase = 1;
     armedAtMs = lastOfferedMs = lastHeardMs = nowMs();
@@ -420,9 +429,16 @@ void PluginState::startAnalysis()
     bump();
 }
 
+std::optional<MasterMeasurement> PluginState::fitMeasurement() const
+{
+    if (! verdict)
+        return {};
+    return verdict->fit ? verdict->fit : verdict->master;
+}
+
 void PluginState::startSolve (SolveMode mode)
 {
-    if (section == nullptr)
+    if (! section || ! analysis)
         return;
     // Only the latest request can land. An older worker finishing starts the queued request.
     solveMode = mode;
@@ -439,23 +455,27 @@ void PluginState::startSolve (SolveMode mode)
         eqLocked = locks.eq;
     }
     // A copy: the job outlives a reference that a new one may replace meanwhile.
-    std::optional<Preset> goal;
-    if (const auto* p = findPreset (id))
-        goal = *p;
-    const bool refineEq = mode == SolveMode::fit && ! eqLocked && goal.has_value() && analysis.has_value();
-    solveJob = std::async (std::launch::async, [sec = section, settings, target, generation, mode, refineEq, goal, a = analysis]
+    const auto* preset = findPreset (id);
+    const auto goal = preset ? *preset : library().presets.front();
+    const bool refineEq = mode == SolveMode::fit && ! eqLocked;
+    work = std::make_shared<FitWork> (refineEq);
+    solveJob = std::async (std::launch::async, [sec = section, settings, target, generation, mode, refineEq, eqLocked,
+                                               goal, a = *analysis, fit = fitMeasurement(), progress = work, start = nowMs()]
     {
-        if (mode == SolveMode::measure)
+        const auto report = [&] (FitStage stage, int pass)
         {
-            const auto achieved = masterLoudness (*sec, settings);
-            return SolveJob { { settings.gainDb, achieved, std::abs (achieved - target) <= 0.1 }, std::nullopt, generation };
-        }
+            progress->elapsedMs = nowMs() - start;
+            if (pass > 0)
+                ++progress->passes;
+            progress->stage = stage;
+        };
+        auto t = tailor (*sec, a, goal, settings, target, refineEq, report, mode == SolveMode::measure);
+        t.measured.eqLocked = fit ? fit->eqLocked : eqLocked;
+        auto measured = assessMaster (t.measured, a, goal, t.settings, fit);
+        SolveJob job { t.solution, std::move (measured), {}, generation, t.settings.presenceRatio };
         if (refineEq)
-        {
-            const auto t = tailor (*sec, *a, *goal, settings, target, true);
-            return SolveJob { t.solution, t.settings.bands, generation, t.settings.presenceRatio };
-        }
-        return SolveJob { solveGain (*sec, settings, target), std::nullopt, generation };
+            job.bands = t.settings.bands;
+        return job;
     });
     bump();
 }
@@ -489,6 +509,24 @@ void PluginState::finishJobs()
 
 void PluginState::tick()
 {
+    if (const bool running = playing.load(); running != lastPlaying)
+    {
+        lastPlaying = running;
+        bump();
+    }
+
+    // Host automation owns the values it writes. Re-measure once it settles, never
+    // write gain back over it. The parameter listener only sets an atomic flag.
+    if (hostEdit.exchange (false) && section && ! analysisJob.valid())
+    {
+        invalidateSolve();
+        dueMode = SolveMode::measure;
+        solveDueMs = nowMs() + kResolveDelayMs;
+        bump();
+    }
+    if (work && solveMode)
+        bump();
+
     // ANALYZE: listening until the capture is full, then the analysis on a worker.
     if (phase == 1)
     {
@@ -505,6 +543,7 @@ void PluginState::tick()
         }
         if (capture.current() == Capture::full)
         {
+            invalidateSolve();
             section = std::make_shared<const Section> (capture.take());
             capture.disarm();
             phase = 2;
@@ -548,6 +587,7 @@ void PluginState::tick()
             {
                 const std::scoped_lock guard (lock);
                 solved = job.solution;
+                verdict = job.verdict;
             }
             const bool fitting = solveMode == SolveMode::fit;
             const auto before = fitting ? values() : Values {};
@@ -566,6 +606,7 @@ void PluginState::tick()
             if (fitting)
                 recordFit (before, {}, true);
             solveMode.reset();
+            work.reset();
             if (analysis)
                 louderDb = job.solution.achieved - analysis->maxShortTerm;
         }
@@ -595,7 +636,7 @@ void PluginState::tick()
     if (solveDueMs > 0 && nowMs() >= solveDueMs)
     {
         solveDueMs = -1;
-        startSolve();
+        startSolve (dueMode);
     }
 }
 
@@ -604,8 +645,12 @@ std::optional<std::string> PluginState::apply (const Command& command)
     // A move from the page re-solves the loudness a moment after it settles (level-matched edits).
     const auto scheduleSolve = [this] (const std::string& id)
     {
-        if (section != nullptr && id != "limit.gain" && id != "bypass")
+        if (section && id != "bypass")
+        {
+            dueMode = id == "limit.gain" ? SolveMode::measure : SolveMode::match;
             solveDueMs = nowMs() + kResolveDelayMs;
+            bump();
+        }
     };
 
     if (const auto* set = std::get_if<cmd::ParamSet> (&command))
@@ -619,6 +664,8 @@ std::optional<std::string> PluginState::apply (const Command& command)
         if (set->id != "bypass")
             invalidateSolve();
         setParam (set->id, set->value);
+        if (set->id != "bypass")
+            hostEdit = false;
         if (gestures.count (set->id) == 0)
             scheduleSolve (set->id);
     }
@@ -771,7 +818,9 @@ View PluginState::view() const
     v.smart = smart;
     v.phase = phase;
     // A solve after an edit runs quietly beside the result; the one that tailors a goal is TAILORING.
-    v.matching = phase == 3 && solveMode.has_value();
+    v.matching = phase == 3 && (solveMode || solveDueMs > 0 || ! gestures.empty() || hostEdit.load());
+    if (phase == 3 && ! v.matching)
+        v.verdict = verdict;
     if (phase == 1)
     {
         v.progress = std::min (1.0, capture.secondsHeard() / kAnalysisSeconds);
@@ -779,12 +828,23 @@ View PluginState::view() const
         // for a while: a quiet intro, or nothing routed into the plug-in.
         const bool noBlocks = nowMs() - lastOfferedMs > 600;
         if (! playing.load() || noBlocks)
-            v.waiting = "Press play in your DAW";
+            v.waiting = standalone ? "Start the demo loop to continue." : "Play the loudest part in your DAW.";
         else if (nowMs() - lastHeardMs > 1500)
-            v.waiting = "Waiting for sound: play the loudest part";
+            v.waiting = "No signal. Check that audio reaches the master bus.";
     }
-    else if (phase == 2)
-        v.progress = 0.5;
+    else if (phase == 2 || (solveMode == SolveMode::fit && work))
+    {
+        const auto stage = work ? work->stage.load() : FitStage::eq;
+        v.stage = stage == FitStage::eq ? "eq" : stage == FitStage::dynamics ? "dynamics" : "loudness";
+        // Six renders per solve on a typical capture. Use the actual cost of completed
+        // passes on this machine and allow another pass near the gain limits.
+        const int completed = work ? work->passes.load() : 0;
+        const int expected = work && ! work->refineEq ? 6 : 12;
+        const double perPass = completed ? work->elapsedMs.load() / (1000 * completed) : 0.22 * sampleRate.load() / 44100;
+        const int left = std::max (stage == FitStage::loudness ? 1 : 5, expected - completed);
+        v.progress = (double) completed / (completed + left);
+        v.remainingSeconds = std::max (0.2, perPass * left);
+    }
     if (analysis)
     {
         ResultView r;
@@ -937,6 +997,7 @@ bool PluginState::restore (const void* data, int size)
     {
         const std::scoped_lock guard (lock);
         solved.reset();
+        verdict.reset();
         smart.clear();
         analysis = analysisText.isEmpty() ? std::nullopt : analysisFromVar (juce::JSON::parse (analysisText));
         if (analysis)
@@ -946,7 +1007,7 @@ bool PluginState::restore (const void* data, int size)
                     smart.push_back (id.toStdString());
             if (std::isfinite (master))
             {
-                solved = GainSolution { plain (params.gain), master, true };
+                solved = GainSolution { plain (params.gain), master, false };
                 louderDb = master - analysis->maxShortTerm;
             }
         }

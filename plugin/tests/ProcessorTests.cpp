@@ -6,6 +6,9 @@
 #include <BinaryData.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include <cstdlib>
+#include <numeric>
+
 using namespace mst;
 
 namespace
@@ -50,6 +53,268 @@ TEST ("processor: reports the chain's latency and plays finite audio")
     CHECK (m.output.truePeak <= -0.5 + 0.3);
 }
 
+namespace
+{
+    constexpr int transitionRate = 48000, changeAt = 24576; // a block boundary at all three sizes
+    const bool reportTransitions = std::getenv ("MST_REPORT_TRANSITIONS") != nullptr;
+
+    test::Stereo transitionMix (double seconds = 1.1)
+    {
+        auto x = test::pink (0.25, seconds, transitionRate, 7);
+        for (int i = 0; i < x.size(); ++i)
+        {
+            // Put a swept kick inside the two opposing gain ramps. Keep the bass continuous.
+            const double t = (double) ((i + changeAt - 576) % changeAt) / transitionRate;
+            const double kick = 0.53 * std::exp (-t / 0.052)
+                              * std::sin (2 * std::numbers::pi * (55 * t + 5 * (1 - std::exp (-t / 0.025))));
+            const double bass = 0.19 * std::sin (2 * std::numbers::pi * 50 * i / transitionRate);
+            x.left[(size_t) i] += (float) (kick + bass);
+            x.right[(size_t) i] += (float) (kick + bass);
+        }
+        return x;
+    }
+
+    // Same independent 16-phase, 97-tap Blackman sinc as SoundLab's ceilingMargin,
+    // here applied to an arbitrary output interval, with history on both sides.
+    double reconstructedDb (const test::Stereo& x, int first, int end)
+    {
+        constexpr int half = 48;
+        double peak = 0;
+        for (int phase = 0; phase < 16; ++phase)
+        {
+            std::array<double, 2 * half + 1> taps {};
+            for (int j = -half; j <= half; ++j)
+            {
+                const double t = j - phase / 16.0;
+                const double w = std::numbers::pi * t / half;
+                const double sinc = t == 0 ? 1 : std::sin (std::numbers::pi * t) / (std::numbers::pi * t);
+                taps[(size_t) (j + half)] = std::abs (t) >= half ? 0 : sinc * (0.42 + 0.5 * std::cos (w) + 0.08 * std::cos (2 * w));
+            }
+            for (const auto* ch : { &x.left, &x.right })
+                for (int i = first; i < end; ++i)
+                {
+                    const double y = std::inner_product (taps.begin(), taps.end(), ch->data() + i - half, 0.0);
+                    peak = std::max (peak, std::abs (y));
+                }
+        }
+        return toDb (peak);
+    }
+
+    void checkTransition (const test::Stereo& x, int block, const std::string& name, double ceiling, bool tone,
+                          int first = changeAt, int end = 2 * changeAt)
+    {
+        // At 50 Hz the largest natural step of a full-scale sine is 0.00655.
+        // Leave room for DRIVE harmonics, gain ramps and a restart at a crest.
+        double worst = 0;
+        for (const auto* ch : { &x.left, &x.right })
+            for (int i = first; i < end; ++i)
+            {
+                const double sample = (*ch)[(size_t) i];
+                CHECK (std::isfinite (sample));
+                worst = std::max (worst, std::abs (sample - (*ch)[(size_t) i - 1]));
+            }
+        const double value = tone ? worst : reconstructedDb (x, first, end) - ceiling;
+        const bool ok = tone ? value < 0.02 : value <= 0.0 && value > -12;
+        if (reportTransitions || ! ok)
+            std::cout << "      " << block << " " << name << " " << value << (tone ? " step" : " dB") << "\n";
+        CHECK (ok);
+    }
+
+    void processorTransitions (int block, bool tone)
+    {
+        const auto mix = tone ? test::sine (50, 0.22, 1.1, transitionRate, 1.48) : transitionMix();
+        MasteristaProcessor p;
+        p.setPlayConfigDetails (2, 2, transitionRate, block);
+        p.prepareToPlay (transitionRate, block);
+        auto& state = p.state();
+        const auto set = [&] (const char* id, double value) { CHECK (! state.apply (cmd::ParamSet { id, value })); };
+        const auto render = [&] (const std::string& name, auto change)
+        {
+            auto x = mix;
+            juce::MidiBuffer midi;
+            const auto before = state.current();
+            for (int i = 0; i < x.size(); i += block)
+            {
+                if (i == changeAt)
+                    change();
+                float* channels[] = { x.left.data() + i, x.right.data() + i };
+                juce::AudioBuffer<float> buffer (channels, 2, std::min (block, x.size() - i));
+                p.processBlock (buffer, midi);
+            }
+            const auto after = state.current();
+            const int aligned = changeAt + p.getLatencySamples();
+            if (! tone && ! after.truePeak)
+            {
+                // Check the TP handoff through one fast release. In settled sample
+                // mode check sample peaks and compare ISP to an always-off control.
+                if (before.truePeak)
+                    checkTransition (x, block, name, after.ceilingDb, false, changeAt, aligned + transitionRate * 30 / 1000);
+                const double limit = fromDb (after.ceilingDb);
+                for (const auto* ch : { &x.left, &x.right })
+                    for (int i = changeAt; i < 2 * changeAt; ++i)
+                        CHECK (std::abs ((*ch)[(size_t) i]) <= limit);
+                return reconstructedDb (x, changeAt, 2 * changeAt) - after.ceilingDb;
+            }
+            // A lower ceiling must hold by the time the first affected sample comes out.
+            const bool falling = ! tone && after.ceilingDb < before.ceilingDb;
+            if (falling)
+                CHECK (reconstructedDb (x, changeAt, aligned) <= before.ceilingDb);
+            checkTransition (x, block, name, after.ceilingDb, tone, falling ? aligned : changeAt);
+            return 0.0;
+        };
+
+        for (auto id : { "eq.on", "punch.on", "glue.on", "stereo.on", "limit.on" })
+            set (id, 0);
+        set ("limit.gain", 18);
+        set ("limit.drive", 0);
+        set ("limit.ceiling", -0.5);
+        set ("limit.tp", 1);
+        render ("LIMIT on", [&] { set ("limit.on", 1); });
+        render ("LIMIT off", [&] { set ("limit.on", 0); });
+        const double heldPeak = p.takeMeters().output.truePeak;
+        CHECK (heldPeak <= -0.5);
+        set ("limit.on", 1);
+        const double switched = render ("TP off", [&] { set ("limit.tp", 0); });
+        const double sampleMode = render ("TP already off", [] {});
+        if (! tone)
+        {
+            if (reportTransitions)
+                std::cout << "      " << block << " held " << heldPeak << " dBTP, TP off vs control "
+                          << switched << " / " << sampleMode << " dB\n";
+            CHECK (sampleMode > 0);
+            NEAR (switched, sampleMode, 0.001);
+        }
+        render ("TP on", [&] { set ("limit.tp", 1); });
+        render ("ceiling down", [&] { set ("limit.ceiling", -3); });
+        render ("ceiling up", [&] { set ("limit.ceiling", -0.5); });
+        render ("DRIVE up", [&] { set ("limit.drive", 1); });
+        render ("DRIVE down", [&] { set ("limit.drive", 0); });
+        render ("gain up", [&] { set ("limit.gain", 24.6); });
+        render ("gain down", [&] { set ("limit.gain", 17.9); });
+        set ("eq.2.gain", 4);
+        set ("punch.amount", 0.75);
+        set ("glue.amount", 0.85);
+        set ("stereo.1", -12);
+        set ("stereo.4", 3);
+        for (auto id : { "eq.on", "punch.on", "glue.on", "stereo.on" })
+        {
+            render (id, [&] { set (id, 1); });
+            render (std::string (id) + " -> off", [&] { set (id, 0); });
+        }
+        state.apply (cmd::SlotSelect { true });
+        set ("limit.on", 0);
+        set ("limit.gain", 24.6);
+        set ("limit.drive", 0.35);
+        set ("stereo.on", 1);
+        state.apply (cmd::SlotSelect { false });
+        render ("A to B", [&] { state.apply (cmd::SlotSelect { true }); });
+        CHECK (! state.current().limitOn);
+        render ("B to A", [&] { state.apply (cmd::SlotSelect { false }); });
+        CHECK (state.current().limitOn);
+        render ("preset", [&] { CHECK (! state.apply (cmd::PresetLoad { "house/balanced" })); });
+
+        // Two mastered slots can also recall different fitted compressor levels.
+        const auto configureSlot = [&] (double gain, double ref, GlueMode mode)
+        {
+            for (auto id : { "eq.on", "punch.on", "stereo.on", "limit.drive" })
+                set (id, 0);
+            set ("limit.on", 1);
+            set ("limit.gain", gain);
+            set ("glue.on", 1);
+            set ("glue.amount", 0.85);
+            set ("glue.mode", (int) mode);
+            state.glueRef = ref;
+        };
+        configureSlot (17.9, -22, GlueMode::light);
+        state.apply (cmd::SlotSelect { true });
+        configureSlot (24.6, -12, GlueMode::tight);
+        state.apply (cmd::SlotSelect { false });
+        render ("masters A to B", [&] { state.apply (cmd::SlotSelect { true }); });
+        render ("masters B to A", [&] { state.apply (cmd::SlotSelect { false }); });
+    }
+}
+
+TEST ("transitions: high gain stays inside LIMIT at host block boundaries")
+{
+    for (int block : { 32, 512, 2048 })
+        for (bool tone : { false, true })
+            processorTransitions (block, tone);
+}
+
+TEST ("transitions: quiet mix at -27.8 LUFS with large solved gains")
+{
+    auto mix = transitionMix (3.2);
+    const auto loud = measure (mix.left.data(), mix.right.data(), mix.size(), transitionRate);
+    const float trim = (float) fromDb (-27.8 - loud.maxShortTerm);
+    for (auto* ch : { &mix.left, &mix.right })
+        for (auto& sample : *ch)
+            sample *= trim;
+    for (double gain : { 24.6, 17.9 })
+    {
+        MasterChain chain;
+        constexpr int block = 512;
+        chain.prepare (transitionRate, block);
+        ChainSettings s;
+        s.eqOn = s.punchOn = s.glueOn = s.stereoOn = false;
+        s.gainDb = gain;
+        s.ceilingDb = -0.5;
+        chain.snapTo (s);
+        auto x = mix;
+        ChainMeters meters;
+        for (int i = 0; i < x.size(); i += block)
+        {
+            s.limitOn = i < changeAt || i >= 2 * changeAt;
+            chain.process (x.left.data() + i, x.right.data() + i, std::min (block, x.size() - i), s, meters);
+        }
+        checkTransition (x, block, "quiet off " + std::to_string (gain), s.ceilingDb, false);
+        checkTransition (x, block, "quiet on " + std::to_string (gain), s.ceilingDb, false, 2 * changeAt, 3 * changeAt);
+    }
+}
+
+TEST ("transitions: high gain on prepare, reset and direct preset snap")
+{
+    for (int block : { 32, 512, 2048 })
+        for (bool tone : { false, true })
+        {
+            const auto mix = tone ? test::sine (50, 0.22, 1.1, transitionRate, 1.48) : transitionMix();
+            for (std::string mode : { "cold", "prepare", "reset", "snap off", "snap on", "snap gain" })
+            {
+                MasterChain chain;
+                ChainSettings s;
+                s.eqOn = s.punchOn = s.glueOn = s.stereoOn = false;
+                s.gainDb = 18;
+                s.ceilingDb = -0.5;
+                s.limitOn = mode != "snap on";
+                chain.prepare (transitionRate, block);
+                auto x = mix;
+                ChainMeters meters;
+                if (mode == "cold")
+                    for (auto* ch : { &x.left, &x.right })
+                        std::fill_n (ch->begin(), changeAt, 0.0f);
+                for (int i = mode == "cold" ? changeAt : 0; i < x.size(); i += block)
+                {
+                    if (i == changeAt)
+                    {
+                        if (mode == "prepare")
+                            chain.prepare (transitionRate, block);
+                        else if (mode == "reset")
+                            chain.reset();
+                        else if (mode != "cold")
+                        {
+                            if (mode == "snap gain")
+                                s.gainDb = 24.6;
+                            else
+                                s.limitOn = ! s.limitOn;
+                            chain.snapTo (s);
+                        }
+                    }
+                    chain.process (x.left.data() + i, x.right.data() + i, std::min (block, x.size() - i), s, meters);
+                }
+                checkTransition (x, block, mode, s.ceilingDb, tone);
+            }
+        }
+}
+
 TEST ("parameters: the C++ table is the contract's, in the host's order")
 {
     // shared/golden/params.json is written from shared/contract.ts PARAMS by the UI's tests.
@@ -82,6 +347,10 @@ TEST ("state: ANALYZE listens, tailors the preset and solves the loudness")
     CHECK (p.state().view().phase == 1);
     play (p, kAnalysisSeconds + 1);
     p.state().tick();
+    CHECK (p.state().view().phase == 2);
+    CHECK (p.state().view().stage == "eq");
+    CHECK (p.state().view().remainingSeconds > 0);
+    CHECK (! p.state().view().verdict);
     p.state().finishJobs();
     p.state().finishJobs();
     const auto v = p.state().view();
@@ -95,6 +364,15 @@ TEST ("state: ANALYZE listens, tailors the preset and solves the loudness")
         CHECK (v.result->louderDb > 3);
     }
     CHECK (param (p, "limit.gain") > 3);
+    const auto rendered = bridge::toVar (v)["analysis"];
+    CHECK (rendered["stage"].isVoid() && rendered["remainingSeconds"].isVoid());
+    CHECK (rendered["verdict"]["fit"].isVoid());
+    const auto master = rendered["verdict"]["master"];
+    NEAR ((double) master["target"], -7, 1e-6);
+    NEAR ((double) master["ceiling"], param (p, "limit.ceiling"), 1e-6);
+    NEAR ((double) master["maxShortTerm"], (double) rendered["result"]["master"]["maxShortTerm"], 1e-9);
+    NEAR ((double) master["psr"], (double) master["truePeak"] - (double) master["maxShortTerm"], 1e-9);
+    CHECK (master["toneMatch"].isDouble());
     const auto fit = bridge::toVar (v)["lastFit"];
     CHECK (fit["action"].toString() == "analysis");
     NEAR ((double) fit["gainDb"], param (p, "limit.gain"), 1e-4);
@@ -111,11 +389,33 @@ TEST ("state: ANALYZE listens, tailors the preset and solves the loudness")
     // A move from the page marks the preset modified and solves the loudness again.
     CHECK (! send (p, R"({"type":"param.set","id":"eq.4.gain","value":3})"));
     CHECK (p.state().view().presetModified);
+    CHECK (p.state().view().matching && ! p.state().view().verdict);
     juce::Thread::sleep (400);
     p.state().tick();
     p.state().finishJobs();
     NEAR (p.state().view().result->masterMaxShortTerm, -7, 0.15);
     CHECK (juce::JSON::toString (fit) == juce::JSON::toString (bridge::toVar (p.state().view())["lastFit"]));
+
+    const auto edited = bridge::toVar (p.state().view())["analysis"]["verdict"];
+    CHECK (juce::JSON::toString (edited["fit"]) == juce::JSON::toString (master));
+    CHECK (edited["master"].isObject());
+
+    // A gain edit must be measured without moving the knob, even across a cancelled
+    // recapture. Subsequent edits compare with the assistant, not with this measurement.
+    p.state().apply (cmd::ParamSet { "limit.gain", 1.25 });
+    p.state().apply (cmd::AnalysisStart {});
+    p.state().apply (cmd::AnalysisCancel {});
+    CHECK (p.state().view().matching && ! p.state().view().verdict);
+    juce::Thread::sleep (400);
+    p.state().tick();
+    p.state().finishJobs();
+    NEAR (param (p, "limit.gain"), 1.25, 1e-4);
+    const auto manual = p.state().view();
+    CHECK (manual.verdict && manual.verdict->fit && manual.result && ! manual.result->reached);
+    if (manual.verdict && manual.verdict->fit)
+        NEAR (manual.verdict->fit->maxShortTerm, (double) master["maxShortTerm"], 1e-9);
+    p.state().apply (cmd::HistoryUndo {});
+    CHECK (juce::JSON::toString (bridge::toVar (p.state().view())["analysis"]["verdict"]) == juce::JSON::toString (edited));
 
     // Undo while a different goal is still refining, then redo that pending fit.
     const auto editedGain = param (p, "limit.gain");
@@ -130,6 +430,7 @@ TEST ("state: ANALYZE listens, tailors the preset and solves the loudness")
     const auto redone = p.state().view();
     CHECK (redone.lastFit && redone.lastFit->action == "goal" && redone.lastFit->gainDb.has_value());
     CHECK (! redone.matching);
+    CHECK (redone.verdict && ! redone.verdict->fit);
     // A manually set gain in the overwritten slot must also survive the next worker result.
     p.state().apply (cmd::SlotSelect { true });
     p.state().apply (cmd::ParamSet { "limit.gain", 1.25 });
@@ -144,6 +445,7 @@ TEST ("state: ANALYZE listens, tailors the preset and solves the loudness")
     CHECK (p.state().restore (saved.getData(), (int) saved.getSize()));
     const auto restored = p.state().view();
     CHECK (restored.lastFit && restored.lastFit->gainDb.has_value());
+    CHECK (! restored.verdict && restored.result && ! restored.result->reached);
     if (restored.lastFit && restored.lastFit->gainDb)
         NEAR (*restored.lastFit->gainDb, param (p, "limit.gain"), 1e-4);
 }

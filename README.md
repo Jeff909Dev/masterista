@@ -28,15 +28,17 @@ the whole chain for the goal you pick:
 - **LIMIT**: a true-peak limiter with lookahead and an oversampled DRIVE. Its gain is solved on the
   captured audio, so the loudest 3 seconds hit the loudness goal exactly.
 
-Every change you make is solved again, so you always compare at the same loudness. BYPASS plays your
-mix at the master's loudness, so you hear what changed rather than what got louder.
+Masterista measures the finished master on those same 12 seconds. It matches loudness again after
+each edit, except when you set GAIN by hand. BYPASS lets you hear your original mix at the master's
+loudness.
 
 - **50 goals**: House, Tech House, Techno, EDM, Hip Hop, Pop, Rock, Acoustic, Lo-fi and Streaming, each
   in five characters such as Balanced, Warm and Deep, Bright and Punchy, and Loud and Tight. The club
   goals are calibrated on finished commercial masters ([where the numbers come from](docs/research.md)).
 - **Reference tracks**: LOAD REFERENCE… in the goal menu turns a finished song into a goal of its own:
   its balance, its width per band and its loudness.
-- **Live checks** for loudness, peaks, low end, phase, dynamics and tone, each with its reason.
+- **Master verdict** with the loudest 3 seconds, true peak, dynamics and tonal match. The live meters
+  follow playback while the verdict stays with the captured section.
 - **Two slots** (A and B, with A→B to copy), UNDO and REDO through every change, and a lock on each
   stage so goals and ANALYZE leave it as it is.
 
@@ -83,15 +85,15 @@ gh attestation verify Masterista-<version>-macOS.pkg -R Jeff909Dev/masterista
 ## Master a song
 
 1. Insert Masterista on the master track, after every other plug-in.
-2. Press **ANALYZE** and play the loudest part of the song, the drop or the chorus. It counts up to
-   12 seconds while it listens. If nothing is playing it waits for you; **CANCEL** stops it.
-3. Open the goal menu. The ten **SMART** goals are ranked for this song. You can also search all 50
-   goals or load a reference track. Masterista tailors the chain to the goal and solves the loudness.
-4. Press **BYPASS** to compare with your mix at the same loudness. Select a stage tile to change it:
-   drag the EQ nodes, pick a GLUE character, set the width per band, or move the loudness goal and the
-   ceiling in LIMIT.
-5. Keep a version in slot A, try another in slot B, and switch between them. Then bounce the song from
-   your DAW as usual.
+2. Keep the current **GOAL**, pick another from the menu, or load a reference track.
+3. Play the loudest part of the song and press **ANALYZE**. Silence pauses the 12-second count.
+   **CANCEL** stops listening. Once the capture is complete you can stop playback. The assistant fits
+   the unlocked stages and measures the finished master. **LAST FIT** shows every change.
+4. Read the verdict. If it suggests a change, try it and check the new readings. Press
+   **HEAR MATCHED MIX** during playback, then **HEAR MASTER** to compare at equal loudness.
+5. If you prefer the master, bounce it from your DAW. To refine it, select a stage or try one of the
+   ten **SMART** goals ranked for this song. The readings compare your edits with the assistant’s fit.
+   **UNDO** takes back a change. Use slots A and B to keep two versions.
 
 <p align="center">
   <img src="docs/images/limit.png" width="600" alt="The LIMIT stage: the loudness goal scale from -14 to -6 LUFS with -7 selected, the CEILING, DRIVE and GAIN knobs, the TRUE PEAK switch, the readings of the loudest 3 seconds and the limiter's gain reduction over time">

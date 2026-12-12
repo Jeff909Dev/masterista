@@ -1,51 +1,22 @@
-import { describe, expect, it } from "vitest";
-import { DISPLAY_FREQS, PARAMS, THIRDS, type EngineState, type Meters } from "@shared/contract";
-import { peakRoomDb, runChecks } from "./checks";
-import { curveAt } from "./eq";
+import { afterEach, describe, expect, it } from "vitest";
+import type { EngineState, Meters } from "@shared/contract";
+import { createMockEngine, mockOptionsFromSearch } from "../bridge/mock";
+import { liveValues, peakRoomDb, review } from "./checks";
 
-const state = (): EngineState => ({
-  version: 1,
-  params: Object.fromEntries(PARAMS.map((p) => [p.id, p.default])),
-  presets: [],
-  preset: { id: "house/balanced", modified: false },
-  smart: [],
-  analysis: { phase: "ready", progress: 0, waiting: null, matching: false, result: {
-    input: { maxShortTerm: -15, integrated: -17, truePeak: -1, psr: 14, correlation: 0.8, side: [-30, -12, -9, -7] },
-    tone: THIRDS.map(() => 0), master: { maxShortTerm: -9, reached: true }, louderDb: 6, seconds: 12,
-  } },
-  target: { tone: THIRDS.map(() => 0), tolerance: THIRDS.map(() => 2), side: [null, null, null, null] },
-  locks: { eq: false, punch: false, glue: false, stereo: false, limit: false },
-  lastFit: null,
-  presenceArmed: false,
-  slot: "a",
-  slots: { a: { hasSettings: true, differs: false, presetId: "house/balanced" }, b: { hasSettings: false, differs: false, presetId: null } },
-  compare: false,
-  compareGainDb: 0,
-  glueRef: -12,
-  latencyMs: 1.8,
-  sampleRate: 48000,
-  standalone: false,
-  playing: true,
-  history: { canUndo: false, canRedo: false, undoLabel: null, redoLabel: null },
-  reference: null,
-  notice: null,
-  noticeCode: null,
-});
+function session(query = "") {
+  const engine = createMockEngine(mockOptionsFromSearch("?" + query + "&analysis=ready&t=4"));
+  engines.push(engine);
+  let latest!: EngineState;
+  engine.on("state", s => { latest = s; });
+  void engine.send({ type: "ui.ready" });
+  return { read: () => latest, send: engine.send };
+}
 
-const meters = (over: Partial<Meters["output"]> = {}, rest: Partial<Meters> = {}): Meters => ({
-  input: { momentary: -16, shortTerm: -16, integrated: -17, truePeak: -1, maxShortTerm: -15 },
-  output: { momentary: -9, shortTerm: -9.5, integrated: -10, truePeak: -1.1, maxShortTerm: -9, ...over },
-  punchHit: null,
-  presenceDb: 0,
-  gr: { glue: 1, limit: 2, punch: 0 },
-  correlation: 0.8,
-  side: [-30, -12, -9, -7],
-  peaks: { input: [-2, -2], output: [-1.2, -1.3] },
-  ...rest,
-});
+const engines: ReturnType<typeof createMockEngine>[] = [];
+afterEach(() => engines.splice(0).forEach(e => e.dispose()));
 
 it("calculates peak room from the ceiling and goal even before playback", () => {
-  const s = state();
+  const s = session("analysis=idle").read();
   s.params["limit.target"] = 5;
   s.params["limit.ceiling"] = -0.5;
   expect(peakRoomDb(s)).toBe(6.5);
@@ -55,59 +26,76 @@ it("calculates peak room from the ceiling and goal even before playback", () => 
   expect(peakRoomDb(s, 0)).toBe(14);
 });
 
-describe("checks", () => {
-  it("judge nothing while nothing plays", () => {
-    expect(runChecks(state(), null, null).every((c) => c.ok === null)).toBe(true);
-    expect(runChecks(state(), meters({ shortTerm: -70 }), null).every(c => c.ok === null)).toBe(true);
-    expect(runChecks(state(), meters(), DISPLAY_FREQS.map(() => -120)).find(c => c.id === "tone")?.ok).toBeNull();
+describe("the capture verdict", () => {
+  it.each(["analysis=idle", "case=saved", "match=pending", "stage=eq", "stage=dynamics", "stage=loudness"])("withholds stale results for %s", q => {
+    expect(review(session(q).read())).toBeNull();
   });
-  it("withhold judgments on the last capture during a new capture or match", () => {
-    const s = state();
-    for (const phase of ["listening", "solving", "ready"] as const) {
-      s.analysis.phase = phase;
-      s.analysis.matching = phase === "ready";
-      expect(runChecks(s, meters(), null).every(c => c.ok === null)).toBe(true);
-    }
+  it("is unaffected by a quiet breakdown, playing the mix, a reset or silence", async () => {
+    const { read, send } = session("signal=breakdown");
+    const verdict = review(read());
+    expect(verdict?.status).toContain("MASTER READY");
+    await send({ type: "meters.reset" });
+    await send({ type: "compare.set", on: true });
+    expect(review(read())).toEqual(verdict);
+    expect(review(session("playing=0").read())).toEqual(verdict);
+    expect(liveValues(null).loudness).toBe("—");
+    expect(liveValues({ output: { shortTerm: -24 }, side: [-10], correlation: -0.3, gr: { limit: 0 } } as Meters))
+      .toEqual({ playing: true, loudness: "−24.0", low: "−10", phase: "−0.30", reduction: "0.0" });
   });
-  it("only suggest enabling true peak when it is off", () => {
-    const s = state();
-    const detail = () => runChecks(s, meters({ truePeak: 1 }), null).find(c => c.id === "peaks")?.detail;
-    expect(detail()).not.toContain("Enable TRUE PEAK");
-    s.params["limit.tp"] = 0;
-    expect(detail()).toContain("Enable TRUE PEAK");
-    s.params["limit.on"] = 0;
-    expect(detail()).toContain("Enable LIMIT");
+  it.each([["cap", "+3 dB limit"], ["sparse", "little at 40 Hz"], ["locked", "EQ was locked"]])("explains %s and selects the measured zone", (scenario, reason) => {
+    const advice = review(session("case=" + scenario).read());
+    expect(advice?.action).toMatchObject({ kind: "eq", band: 2, hz: 40 });
+    expect(advice?.detail).toContain(reason);
   });
-  it("wait for a captured master and suspend checks during matched bypass", () => {
-    const captured = state();
-    const fresh = { ...captured, analysis: { ...captured.analysis, result: null } };
-    for (const waiting of [fresh, { ...captured, compare: true }]) {
-      const checks = runChecks(waiting, meters(), DISPLAY_FREQS.map(() => -30));
-      expect(checks).toHaveLength(6);
-      expect(checks.every((check) => check.ok === null)).toBe(true);
-    }
+  it("offers a real, undoable lower goal and prioritises peaks", async () => {
+    const { read, send } = session("match=missed&case=peak");
+    expect(review(read())?.action).toMatchObject({ id: "limit.tp", value: 1 });
+    await send({ type: "param.set", id: "limit.tp", value: 1 });
+    const action = review(read())?.action;
+    expect(action).toMatchObject({ kind: "set", id: "limit.target", label: "TRY −8 LUFS", value: 4 });
+    if (action?.kind !== "set") throw Error("missing action");
+    await send({ type: "param.set", id: action.id, value: action.value });
+    expect(read().analysis.verdict?.master.target).toBe(-8);
+    expect(read().analysis.result?.master.reached).toBe(true);
+    await send({ type: "history.undo" });
+    expect(read().analysis.result?.master.reached).toBe(false);
   });
-  it("pass a master on its goal, under its ceiling, mono in the lows", () => {
-    const flat = DISPLAY_FREQS.map(() => -30);
-    const checks = runChecks(state(), meters(), flat);
-    expect(checks.map((c) => [c.id, c.ok])).toEqual([
-      ["loudness", true],
-      ["peaks", true],
-      ["low", true],
-      ["phase", true],
-      ["dynamics", true],
-      ["tone", true],
-    ]);
+  it.each(["eq.on", "eq.mix", "limit.on"])("offers to restore %s and lets the producer undo that action", async id => {
+    const { read, send } = session();
+    await send({ type: "param.set", id, value: 0 });
+    const action = review(read())?.action;
+    expect(action).toMatchObject({ kind: "set", id, value: 1 });
+    if (action?.kind !== "set") throw Error("missing action");
+    await send({ type: "param.set", id: action.id, value: action.value });
+    expect(review(read())?.status).toContain("MASTER READY");
+    await send({ type: "history.undo" });
+    expect(read().params[id]).toBe(0);
   });
-  it("name what is wrong", () => {
-    const heavy = DISPLAY_FREQS.map((f) => -30 + 8 * Math.exp(-((Math.log2(f / 300) / 0.8) ** 2)));
-    const checks = runChecks(state(), meters({ truePeak: 0.4, maxShortTerm: -5 }, { side: [-6, -12, -9, -7], correlation: -0.2 }), heavy);
-    const byId = Object.fromEntries(checks.map((c) => [c.id, c]));
-    expect(byId.loudness?.ok).toBe(false);
-    expect(byId.peaks?.ok).toBe(false);
-    expect(byId.low?.detail).toMatch(/MONO/);
-    expect(byId.phase?.ok).toBe(false);
-    expect(byId.tone?.detail).toMatch(/Too much around/);
-    expect(curveAt(THIRDS, state().target.tone, 1000)).toBe(0);
+  it("offers a rematch for manual gain and a quieter goal for short peaks", async () => {
+    const { read, send } = session();
+    const gain = read().params["limit.gain"]!;
+    await send({ type: "param.set", id: "limit.gain", value: gain - 1 });
+    const action = review(read())?.action;
+    expect(action?.label).toBe("MATCH AGAIN");
+    if (action?.kind !== "set") throw Error("missing action");
+    await send({ type: "param.set", id: action.id, value: action.value });
+    expect(read().params["limit.gain"]).toBe(gain);
+    expect(review(session("case=soft").read())?.action).toMatchObject({ id: "limit.target", label: "TRY −9 LUFS" });
+  });
+  it("compares all edits with one fit and restores the baseline on undo", async () => {
+    const { read, send } = session();
+    const fit = read().analysis.verdict!.master;
+    const id = "eq.3.gain";
+    const gain = read().params[id]!;
+    await send({ type: "param.set", id, value: gain - 0.5 });
+    expect(review(read())?.status).toContain("closer");
+    await send({ type: "param.set", id, value: gain + 2 });
+    expect(review(read())?.status).toContain("further");
+    expect(read().analysis.verdict?.fit).toEqual(fit);
+    expect(read().analysis.verdict?.worst?.cause).toBe("edit");
+    await send({ type: "history.undo" });
+    expect(review(read())?.status).toContain("closer");
+    await send({ type: "history.undo" });
+    expect(read().analysis.verdict?.fit).toBeNull();
   });
 });

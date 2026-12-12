@@ -92,6 +92,9 @@ struct View
     double progress = 0;
     std::string waiting;
     std::optional<ResultView> result;
+    std::optional<Verdict> verdict;
+    std::string stage;
+    double remainingSeconds = 0;
     std::optional<LastFit> lastFit;
     ThirdCurve targetTone {};
     std::array<double, kStereoBands> targetSide {};
@@ -182,8 +185,9 @@ private:
         double glueRef = -12, presenceRatio = 0;
         std::optional<LastFit> fit;
         std::optional<GainSolution> solution;
+        std::optional<Verdict> verdict;
         std::uint64_t captureId = 0;
-        bool fitting = false, matching = false;
+        bool fitting = false, matching = false, measuring = false;
     };
     Snapshot snapshot();
     void restoreSnapshot (const Snapshot& snapshot);
@@ -200,6 +204,7 @@ private:
     struct SolveJob
     {
         GainSolution solution;
+        Verdict verdict;
         std::optional<std::array<EqBand, kEqBands>> bands;
         std::uint64_t generation = 0;
         double presenceRatio = 0;
@@ -227,11 +232,26 @@ private:
     std::shared_ptr<const Section> section;
     std::optional<SectionAnalysis> analysis;
     std::optional<GainSolution> solved;
+    std::optional<Verdict> verdict;
+    std::optional<MasterMeasurement> fitMeasurement() const;
     std::vector<std::string> smart;
     std::future<AnalysisJob> analysisJob;
     std::future<SolveJob> solveJob;
     std::uint64_t solveGeneration = 0, captureId = 0;
     double solveDueMs = -1;
+    SolveMode dueMode = SolveMode::match;
+    // A worker owns its own progress, so a superseded solve cannot advance its successor.
+    struct FitWork
+    {
+        explicit FitWork (bool refine) : refineEq (refine), stage (refine ? FitStage::eq : FitStage::loudness) {}
+        const bool refineEq;
+        std::atomic<FitStage> stage;
+        std::atomic<int> passes { 0 };
+        std::atomic<double> elapsedMs { 0 };
+    };
+    std::shared_ptr<FitWork> work;
+    bool lastPlaying = false;
+    std::atomic<bool> hostEdit { false };
     std::optional<SolveMode> solveMode;
     int phase = 0;
     double armedAtMs = 0;

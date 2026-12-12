@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <future>
 #include <map>
 #include <numbers>
 #include <numeric>
@@ -190,10 +191,11 @@ SectionAnalysis analyseSection (const Section& s)
     a.sampleRate = s.sampleRate;
     if (n == 0)
         return a;
+    auto loudness = std::async (std::launch::async, [&s, n] { return measure (s.left.data(), s.right.data(), n, s.sampleRate); });
     a.spectrum = analyseSpectrum (s.left.data(), s.right.data(), n, s.sampleRate);
     a.tone = normalised (a.spectrum.total);
 
-    const auto loud = measure (s.left.data(), s.right.data(), n, s.sampleRate);
+    const auto loud = loudness.get();
     a.maxShortTerm = std::isfinite (loud.maxShortTerm) ? loud.maxShortTerm : loud.integrated;
     a.integrated = loud.integrated;
     a.truePeak = loud.truePeak;
@@ -482,97 +484,132 @@ ChainSettings suggest (const SectionAnalysis& a, const Preset& goal, const Chain
     return s;
 }
 
-double masterLoudness (const Section& section, const ChainSettings& settings)
+namespace
 {
-    MasterChain chain;
-    constexpr int block = 1024;
-    chain.prepare (section.sampleRate, block);
-    chain.snapTo (settings);
-    LoudnessMeter meter;
-    meter.prepare (section.sampleRate);
-    std::vector<float> l (block), r (block);
-    ChainMeters m;
-    // Twice over: the first pass settles the glue and the limiter, the second is measured.
-    for (int pass = 0; pass < 2; ++pass)
-        for (int i = 0; i < section.size(); i += block)
+    // One workspace per solve, never touched by processBlock. Keep both trips through the
+    // section: the stateful filters at the start of the second trip differ from the first.
+    struct Render
+    {
+        explicit Render (const Section& input) : section (input), left (input.left.size()), right (input.right.size()) {}
+
+        const Section& section;
+        std::vector<float> left, right;
+        std::vector<MasterChain::PreGain> cache;
+        BufferLoudness levels;
+
+        double run (const ChainSettings& settings, bool reuse = false)
         {
-            const int k = std::min (block, section.size() - i);
-            std::copy_n (section.left.data() + i, k, l.data());
-            std::copy_n (section.right.data() + i, k, r.data());
-            chain.process (l.data(), r.data(), k, settings, m);
-            if (pass == 1)
-                meter.add (l.data(), r.data(), k);
+            constexpr int block = 1024;
+            const bool replay = reuse && ! cache.empty();
+            if (reuse && ! replay)
+                cache.resize (2 * left.size());
+            MasterChain chain;
+            chain.prepare (section.sampleRate, block);
+            chain.snapTo (settings);
+            ChainMeters meters;
+            for (int pass = 0; pass < 2; ++pass)
+                for (int i = 0; i < section.size(); i += block)
+                {
+                    const int k = std::min (block, section.size() - i);
+                    auto* l = left.data() + i;
+                    auto* r = right.data() + i;
+                    if (! replay)
+                    {
+                        std::copy_n (section.left.data() + i, k, l);
+                        std::copy_n (section.right.data() + i, k, r);
+                    }
+                    if (reuse)
+                        chain.processOffline (l, r, k, settings, cache.data() + pass * section.size() + i, replay);
+                    else
+                        chain.process (l, r, k, settings, meters);
+                }
+            levels = measure (left.data(), right.data(), section.size(), section.sampleRate);
+            return std::isfinite (levels.maxShortTerm) ? levels.maxShortTerm : levels.integrated;
         }
-    const double st = meter.maxShortTerm();
-    return std::isfinite (st) ? st : meter.integrated();
+
+        ThirdCurve tone() const
+        {
+            return normalised (analyseSpectrum (left.data(), right.data(), section.size(), section.sampleRate).total);
+        }
+    };
+
+    GainSolution solve (Render& render, ChainSettings s, double target, FitStage stage, const FitProgress& progress)
+    {
+        GainSolution out;
+        if (render.section.size() == 0)
+            return out;
+        int passes = 0;
+        double previous = std::numeric_limits<double>::quiet_NaN(), achieved = -70;
+        const auto at = [&] (double g)
+        {
+            s.gainDb = std::clamp (g, -12.0, 30.0);
+            if (s.gainDb != previous)
+            {
+                achieved = render.run (s, true);
+                previous = s.gainDb;
+                if (progress)
+                    progress (stage, ++passes);
+            }
+            return achieved;
+        };
+        const double flat = at (0);
+        double g0 = std::clamp (target - flat, -12.0, 30.0), f0 = at (g0) - target;
+        double g1 = std::clamp (g0 - f0, -12.0, 30.0), f1 = at (g1) - target;
+        for (int i = 0; i < 8 && std::abs (f1) > 0.05; ++i)
+        {
+            double next = std::abs (f1 - f0) > 1e-6 ? g1 - f1 * (g1 - g0) / (f1 - f0) : g1 - f1;
+            // The limiter flattens the curve near the ceiling: never step more than 6 dB at once.
+            next = std::clamp (next, g1 - 6, g1 + 6);
+            next = std::clamp (next, -12.0, 30.0);
+            g0 = g1;
+            f0 = f1;
+            g1 = next;
+            f1 = at (g1) - target;
+            if (g1 >= 30.0 && f1 < 0)
+                break;
+        }
+        out.gainDb = std::round (g1 * 100) / 100;
+        // The last trial can differ from the gain actually applied by up to 0.005 dB.
+        // Measure the rounded setting, and reuse its output for the spectrum.
+        out.achieved = at (out.gainDb);
+        out.reached = std::abs (out.achieved - target) <= 0.1;
+        return out;
+    }
 }
 
-GainSolution solveGain (const Section& section, ChainSettings s, double target)
+double masterLoudness (const Section& section, const ChainSettings& settings)
 {
-    GainSolution out;
-    if (section.size() == 0)
-        return out;
-    const auto at = [&] (double g)
-    {
-        s.gainDb = std::clamp (g, -12.0, 30.0);
-        return masterLoudness (section, s);
-    };
-    s.gainDb = 0;
-    const double flat = at (0);
-    double g0 = std::clamp (target - flat, -12.0, 30.0), f0 = at (g0) - target;
-    double g1 = std::clamp (g0 - f0, -12.0, 30.0), f1 = at (g1) - target;
-    for (int i = 0; i < 8 && std::abs (f1) > 0.05; ++i)
-    {
-        double next = std::abs (f1 - f0) > 1e-6 ? g1 - f1 * (g1 - g0) / (f1 - f0) : g1 - f1;
-        // The limiter flattens the curve near the ceiling: never step more than 6 dB at once.
-        next = std::clamp (next, g1 - 6, g1 + 6);
-        next = std::clamp (next, -12.0, 30.0);
-        g0 = g1;
-        f0 = f1;
-        g1 = next;
-        f1 = at (g1) - target;
-        if (g1 >= 30.0 && f1 < 0)
-            break;
-    }
-    out.gainDb = std::round (g1 * 100) / 100;
-    out.achieved = f1 + target;
-    out.reached = std::abs (f1) <= 0.1;
-    return out;
+    return Render (section).run (settings);
+}
+
+GainSolution solveGain (const Section& section, ChainSettings settings, double target)
+{
+    Render render (section);
+    return solve (render, settings, target, FitStage::loudness, {});
 }
 
 ThirdCurve masterTone (const Section& section, const ChainSettings& settings)
 {
-    MasterChain chain;
-    constexpr int block = 1024;
-    chain.prepare (section.sampleRate, block);
-    chain.snapTo (settings);
-    std::vector<float> l ((size_t) section.size()), r ((size_t) section.size());
-    ChainMeters m;
-    // Twice over, as masterLoudness: the second pass is the one measured.
-    for (int pass = 0; pass < 2; ++pass)
-        for (int i = 0; i < section.size(); i += block)
-        {
-            const int k = std::min (block, section.size() - i);
-            std::copy_n (section.left.data() + i, k, l.data() + i);
-            std::copy_n (section.right.data() + i, k, r.data() + i);
-            chain.process (l.data() + i, r.data() + i, k, settings, m);
-        }
-    return normalised (analyseSpectrum (l.data(), r.data(), section.size(), section.sampleRate).total);
+    Render render (section);
+    render.run (settings);
+    return render.tone();
 }
 
-Tailored tailor (const Section& section, const SectionAnalysis& a, const Preset& goal, ChainSettings s, double target, bool refineEq)
+Tailored tailor (const Section& section, const SectionAnalysis& a, const Preset& goal, ChainSettings s, double target,
+                 bool refineEq, const FitProgress& progress, bool measureOnly)
 {
     Tailored out;
-    if (refineEq)
-        s.presenceRatio = 0;
-    auto solved = solveGain (section, s, target);
-    s.gainDb = solved.gainDb;
-    if (refineEq && a.spectrum.valid)
+    if (refineEq && a.spectrum.valid && ! measureOnly)
     {
+        s.presenceRatio = 0;
+        Render first (section);
+        s.gainDb = solve (first, s, target, FitStage::eq, progress).gainDb;
+        if (progress)
+            progress (FitStage::dynamics, 0);
         // What the rest of the chain does to the balance (glue, punch, drive and limiter move it too):
         // the master's balance minus the mix's and the EQ's own curve. The EQ is fitted again for the
         // mix as the chain will leave it, then the gain solved again.
-        const auto heard = masterTone (section, s);
+        const auto heard = first.tone();
         ThirdCurve predicted {};
         for (int t = 0; t < kThirds; ++t)
         {
@@ -655,12 +692,106 @@ Tailored tailor (const Section& section, const SectionAnalysis& a, const Preset&
         // A retuned bell can cross a spare in the same octave.
         if (goal.usesClubCurve && target >= -8)
             std::sort (s.bands.begin() + 2, s.bands.begin() + 6, [] (const EqBand& x, const EqBand& y) { return x.freq < y.freq; });
-        solved = solveGain (section, s, target);
-        s.gainDb = solved.gainDb;
+    }
+
+    Render finalRender (section);
+    if (measureOnly)
+    {
+        const double achieved = finalRender.run (s);
+        out.solution = { s.gainDb, achieved, std::abs (achieved - target) <= 0.1 };
+    }
+    else
+    {
+        out.solution = solve (finalRender, s, target, FitStage::loudness, progress);
+        s.gainDb = out.solution.gainDb;
     }
     out.settings = s;
-    out.solution = solved;
+    auto& m = out.measured;
+    m.maxShortTerm = out.solution.achieved;
+    m.target = target;
+    m.truePeak = finalRender.levels.truePeak;
+    m.ceiling = s.ceilingDb;
+    m.psr = m.truePeak - m.maxShortTerm;
+    m.tone = finalRender.tone();
     return out;
+}
+
+Verdict assessMaster (MasterMeasurement master, const SectionAnalysis& mix, const Preset& goal,
+                      const ChainSettings& s, const std::optional<MasterMeasurement>& fit)
+{
+    // Use the goal's own thirds. The nominal 40 Hz centre is actually 39.81 Hz.
+    // As in the offline report, average five neighbouring thirds so an individual
+    // bass note doesn't decide the verdict. Smooth both sides, including references.
+    int end = 3;
+    while (end < kThirds && thirdCentre (end) <= 12000 && thirdCentre (end) < mix.sampleRate / 2)
+        ++end;
+    const auto error = [&] (const ThirdCurve& curve, int t)
+    {
+        const int lo = std::max (3, t - 2), hi = std::min (end, t + 3);
+        double total = 0;
+        for (int i = lo; i < hi; ++i)
+            total += curve[(size_t) i] - goal.tone[(size_t) i];
+        return total / (hi - lo);
+    };
+    int inside = 0, count = 0, worst = -1;
+    double excess = 0;
+    for (int t = 3; t < end; ++t)
+    {
+        const double difference = error (master.tone, t);
+        const double outside = std::abs (difference) - Library::tolerance (t);
+        ++count;
+        if (outside <= 0)
+            ++inside;
+        else if (outside > std::abs (excess))
+        {
+            worst = t;
+            excess = std::copysign (outside, difference);
+        }
+    }
+    master.toneMatch = 100.0 * inside / std::max (count, 1);
+    Verdict verdict { master, {}, fit };
+    if (worst < 0)
+        return verdict;
+
+    const auto index = (size_t) worst;
+    const auto hz = thirdCentre (worst);
+    // Pick the control with the strongest response here, including shelves whose
+    // corner may be far away. A flat EQ still has a useful nearest shaped band.
+    size_t band = 1;
+    double strength = 0, response = 0;
+    for (size_t b = 1; b < s.bands.size(); ++b)
+    {
+        const auto& node = s.bands[b];
+        const double change = node.on && s.eqOn ? bandResponseDb (kBandTypes[b], node.freq, node.gain * s.eqMix,
+                                                                  node.q, hz, mix.sampleRate) : 0;
+        const double score = std::max (std::abs (change), 0.1 / (1 + std::abs (std::log2 (node.freq / hz))));
+        if (score > strength)
+        {
+            strength = score;
+            band = b;
+            response = change;
+        }
+    }
+    const double gain = s.bands[band].gain;
+    const double direction = excess < 0 ? -1 : 1;
+    const bool cap = excess < 0 ? std::abs (gain - kMaxBoost) < 0.01 : std::abs (gain - kMaxCut) < 0.01;
+    const double inputError = error (mix.tone, worst);
+    std::string cause = "balance";
+    if (fit && (error (master.tone, worst) - error (fit->tone, worst)) * direction > 0.25)
+        cause = "edit";
+    else if (master.eqLocked)
+        cause = "locked";
+    else if (! s.eqOn || s.eqMix == 0)
+        cause = "off";
+    else if (cap && response * direction < -0.5 && s.eqMix == 1)
+        cause = "limit";
+    else if (excess < 0 && (inputError < -Library::tolerance (worst) - 3
+                            || mix.tone[index] < *std::max_element (mix.tone.begin(), mix.tone.end()) - 40))
+        cause = "sparse";
+    else if (inputError * direction > Library::tolerance (worst))
+        cause = "mix";
+    verdict.worst = ToneDeviation { hz, excess, (int) band + 1, gain, cause };
+    return verdict;
 }
 
 std::vector<std::string> rankPresets (const SectionAnalysis& a, const Library& lib, int count)

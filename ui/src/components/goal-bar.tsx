@@ -26,6 +26,7 @@ export function GoalBar({ state }: { state: EngineState }) {
   const [error, setError] = useState<"goal" | "picker" | null>(null);
   const anchor = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const refitEq = state.analysis.verdict?.worst?.cause === "locked" && !state.locks.eq;
   const current = state.presets.find((p) => p.id === state.preset.id);
   const list = stepList(state);
   const index = list.indexOf(state.preset.id);
@@ -108,8 +109,8 @@ export function GoalBar({ state }: { state: EngineState }) {
       <Button
         variant="ghost"
         size="sm"
-        disabled={!state.preset.modified}
-        title={state.preset.modified ? "Reapply this goal and replace edits on unlocked stages" : "There are no edits to replace"}
+        disabled={!state.preset.modified && !refitEq}
+        title={state.preset.modified || refitEq ? "Reapply this goal and replace edits on unlocked stages" : "There are no edits to replace"}
         onClick={() => void load(state.preset.id)}
         className="font-mono text-[10px] tracking-[0.14em]"
       >

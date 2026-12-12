@@ -86,13 +86,19 @@ public:
 
     void prepare (double sampleRate, int maxBlock);
     void reset();
-    /** Jumps every smoothed value to `s`, as the offline solver needs. */
+    /** Initialise the offline chain before its first sample. During playback
+        process() ramps to the supplied settings, including on preset changes. */
     void snapTo (const ChainSettings& s);
     /** Constant: lookahead + true-peak interpolation + oversampling. */
     int latency() const noexcept { return latencySamples; }
 
     /** In place. `meters` gets this call's deepest reductions. */
     void process (float* left, float* right, int n, const ChainSettings& s, ChainMeters& meters) noexcept;
+
+    // Solver only. Record the input to LIMIT once, including the warm-up, then replay
+    // it at each candidate gain. Keep doubles until the original float conversion.
+    using PreGain = std::array<double, 2>;
+    void processOffline (float* left, float* right, int n, const ChainSettings& s, PreGain* cache, bool replay);
 
 private:
     struct Impl;

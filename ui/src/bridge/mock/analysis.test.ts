@@ -10,8 +10,16 @@ describe("analysis with a frozen screenshot signal", () => {
     try {
       const phases = new Set<AnalysisPhase>();
       let ranked = 0;
+      const stages = new Map<string, number>();
+      let ready = false;
       engine.on("state", (state) => {
         phases.add(state.analysis.phase);
+        if (state.analysis.stage) {
+          expect(state.analysis.verdict).toBeNull();
+          expect(state.analysis.remainingSeconds).toBeGreaterThan(0);
+          stages.set(state.analysis.stage, state.analysis.progress);
+        }
+        if (state.analysis.phase === "ready") ready = !!state.analysis.verdict;
         ranked = state.smart.length;
       });
 
@@ -24,6 +32,9 @@ describe("analysis with a frozen screenshot signal", () => {
       expect([...phases]).toContain("solving");
       expect([...phases]).toContain("ready");
       expect(ranked).toBe(10);
+      expect(ready).toBe(true);
+      expect([...stages.keys()]).toEqual(["eq", "dynamics", "loudness"]);
+      expect([...stages.values()]).toEqual([...stages.values()].sort((a, b) => a - b));
     } finally {
       engine.dispose();
       vi.useRealTimers();

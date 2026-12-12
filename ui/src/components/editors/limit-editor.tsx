@@ -24,7 +24,7 @@ export function LimitEditor({ state }: { state: EngineState }) {
   const inactive = enabled ? undefined : "LIMIT is off";
   const { phase, result, matching } = state.analysis;
   const status = !enabled ? "OFF" : phase === "listening" ? "LISTENING" : phase === "solving" || matching ? "MATCHING"
-    : !result ? "MANUAL" : result.master.reached ? "REACHED" : "MISSED";
+    : !result ? "MANUAL" : !state.analysis.verdict ? "SAVED" : result.master.reached ? "REACHED" : "MISSED";
   return (
     <div className="flex h-full min-h-0 flex-col gap-2">
       <LoudnessGoal selected={Math.round(target.value)} onPick={(i) => target.set(i)} enabled={enabled}
@@ -89,7 +89,8 @@ export function LimitEditor({ state }: { state: EngineState }) {
             A louder goal leaves less room for hits to stand out.
             <br />
             {!enabled ? "Switch LIMIT on to hear these settings."
-              : status === "MISSED" ? "Goal missed. Try a lower loudness target above."
+              : status === "SAVED" ? "Analyze again to check the saved settings."
+              : status === "MISSED" ? "The capture missed the goal. See the advice above."
               : "ANALYZE sets gain. DRIVE rounds peaks."}
           </p>
         </div>
