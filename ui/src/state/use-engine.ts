@@ -130,7 +130,7 @@ export function useEngineConnection(win: HostWindow): EngineView {
         pending.current = null;
         setReplacement("");
         break;
-      case "param.set": case "param.gesture": case "compare.set":
+      case "gain.auto": case "param.set": case "param.gesture": case "compare.set":
         setReplacement("");
         break;
     }

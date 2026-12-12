@@ -95,6 +95,12 @@ private:
     mst::Smoothed compareMix, bypassMix, compareGain;
     double liveMatchDb = 0;
     std::atomic<bool> resetRequested { false };
+    // Audio thread holds only peaks from the current chain. Never clear integrated
+    // loudness or the reset-based short-term maximum for a parameter edit.
+    std::atomic<std::uint64_t> peakEpoch { 0 };
+    std::atomic<double> heldPeakDb { -240 };
+    int peakSettling = 0;
+    bool meteredAudio = false;
     std::shared_ptr<bool> alive = std::make_shared<bool> (true);
 
     // Meters for the page, written by the audio thread.

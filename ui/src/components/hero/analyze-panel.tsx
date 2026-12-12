@@ -1,6 +1,6 @@
 import { ANALYSIS_SECONDS, type EngineState, type FitStage, type Meters } from "@shared/contract";
 import { useEffect, useRef, useState } from "react";
-import { liveValues, review, type AdviceAction, type Review } from "../../domain/checks";
+import { limitOff, liveValues, review, type AdviceAction, type Review } from "../../domain/checks";
 import { freqWithUnit, level, signed } from "../../domain/format";
 import { useEngine, useFeed } from "../../state/use-engine";
 import { Button } from "../controls/button";
@@ -22,6 +22,9 @@ function guidance(state: EngineState, listened: boolean): Review & { step: Step 
     step: "ANALYZE", status: stages[a.stage ?? "eq"],
     detail: "Capture complete. You can stop playback while the settings update.",
   };
+  if (!state.compare && state.params["limit.on"] === 0) return { ...limitOff(state), step: "REFINE" };
+  if (a.matching && state.gainManual) return { step: "REFINE", status: `MANUAL GAIN · ${signed(state.params["limit.gain"] ?? 0)} dB`,
+    detail: "Measuring this gain on the same 12 seconds." };
   if (a.matching) return { step: "REFINE", status: "Checking your edit", detail: "Measuring the same 12 seconds. No need to play them again." };
   if (state.compare) return {
     step: "LISTEN", status: a.result ? "Matched mix" : "Mix with live gain matching.",
@@ -30,6 +33,8 @@ function guidance(state: EngineState, listened: boolean): Review & { step: Step 
       : "Start playback to hear the mix. Press HEAR MASTER to switch back.",
   };
   const result = review(state);
+  if (!result && state.gainManual) return { step: "ANALYZE", status: `MANUAL GAIN · ${signed(state.params["limit.gain"] ?? 0)} dB`,
+    detail: "Play the loudest part and press ANALYZE to fit the goal in AUTO." };
   if (!result) return {
     step: a.result || state.lastFit ? "ANALYZE" : "GOAL",
     status: a.result ? "Saved settings · Analyze again to check this mix" : state.lastFit ? "Goal selected" : "Keep the current goal or choose one above.",
@@ -37,7 +42,7 @@ function guidance(state: EngineState, listened: boolean): Review & { step: Step 
   };
   const refine = !!result.action || listened;
   return { ...result, step: refine ? "REFINE" : "LISTEN",
-    detail: result.action ? result.detail : listened ? "Prefer the master? You’re done. Select a stage to fine-tune it."
+    detail: result.action || (result.quiet && !listened) ? result.detail : listened ? "Prefer the master? You’re done. Select a stage to fine-tune it."
       : state.playing ? result.detail : "Start playback and press HEAR MATCHED MIX to compare." };
 }
 
@@ -62,7 +67,10 @@ export function AnalyzePanel({ state, inspect }: { state: EngineState; inspect: 
     }
   };
   const act = (suggestion: AdviceAction) => {
-    if (suggestion.kind === "set") {
+    if (suggestion.kind === "auto") {
+      primary.current?.focus({ preventScroll: true });
+      void send({ type: "gain.auto" });
+    } else if (suggestion.kind === "set") {
       primary.current?.focus({ preventScroll: true });
       void send({ type: "param.set", id: suggestion.id, value: suggestion.value });
     } else if (suggestion.kind === "eq") inspect("eq", suggestion);
@@ -127,7 +135,7 @@ export function AnalyzePanel({ state, inspect }: { state: EngineState; inspect: 
           onClick={() => next.action && act(next.action)}>{next.action.label}</Button>}
       </div>
       <Readings state={state} />
-      <LiveReadings key={state.compare ? "mix" : "master"} compare={state.compare} playing={state.playing} />
+      <LiveReadings key={state.compare ? "mix" : "master"} state={state} />
     </div>
   );
 }
@@ -203,7 +211,8 @@ function Readings({ state }: { state: EngineState }) {
   );
 }
 
-function LiveReadings({ compare, playing }: { compare: boolean; playing: boolean }) {
+function LiveReadings({ state }: { state: EngineState }) {
+  const { compare, playing } = state;
   const { meters } = useEngine();
   const [values, setValues] = useState<Meters | null>(null);
   const last = useRef(-Infinity);
@@ -220,7 +229,7 @@ function LiveReadings({ compare, playing }: { compare: boolean; playing: boolean
       <span>{compare ? "MIX" : "OUT"} {live.loudness} LUFS</span>
       <span title="Side level relative to the centre below 150 Hz">LOW SIDE {live.low} dB</span>
       <span title="Left and right channel correlation">PHASE {live.phase}</span>
-      <span title="Limiter gain reduction">LIMIT {compare ? "—" : live.reduction} dB</span>
+      <span title="Limiter gain reduction">LIMIT {compare || !state.params["limit.on"] ? "—" : live.reduction} dB</span>
     </div>
   );
 }

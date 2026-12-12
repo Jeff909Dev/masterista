@@ -24,6 +24,7 @@ export function liveValues(m: Meters | null) {
 }
 
 export type AdviceAction =
+  | { kind: "auto"; label: string }
   | { kind: "eq"; label: string; band: number; hz: number }
   | { kind: "set"; label: string; id: string; value: number }
   | { kind: "limit"; label: string };
@@ -32,6 +33,7 @@ export type Review = {
   status: string;
   detail: string;
   problem?: boolean;
+  quiet?: boolean;
   action?: AdviceAction;
 };
 
@@ -70,7 +72,7 @@ function toneAdvice(w: ToneDeviation, state: EngineState): Review {
   }
 }
 
-function lowerGoal(target: number): AdviceAction {
+function morePeakRoom(target: number): AdviceAction {
   const value = LOUDNESS_TARGETS.findLastIndex(lufs => lufs <= target - 2);
   if (value < 0) return showLimit;
   return { kind: "set", id: "limit.target", value, label: `TRY ${level(LOUDNESS_TARGETS[value]!, 0)} LUFS` };
@@ -90,42 +92,70 @@ export function editEffect(m: MasterMeasurement, fit: MasterMeasurement): string
   return "Same goal match";
 }
 
+export function limitOff(state: EngineState): Review {
+  const gain = state.params["limit.gain"] ?? 0;
+  const effect = gain > 0 ? "quieter" : "louder";
+  return {
+    status: "LIMIT OFF · No gain or ceiling",
+    detail: gain === 0 ? "Peaks are uncapped. Turn LIMIT on to protect the output."
+      : `Peaks are uncapped. Bypassing ${signed(gain)} dB of gain makes the master ${effect}.`,
+    action: { kind: "set", id: "limit.on", value: 1, label: "TURN LIMIT ON" },
+  };
+}
+
+export function quietInput(state: EngineState) {
+  const levelIn = state.analysis.result?.input.maxShortTerm;
+  return levelIn != null && levelIn < -20 && levelIn > -70 && (state.params["limit.gain"] ?? 0) > 0;
+}
+
+export function manualOffset(m: MasterMeasurement) {
+  return miss(m) <= 0.1 ? `At the ${level(m.target, 0)} LUFS goal.`
+    : `${miss(m).toFixed(1)} dB ${m.maxShortTerm > m.target ? "over" : "under"} the ${level(m.target, 0)} LUFS goal.`;
+}
+
 /** One priority, from the final capture alone. Never infer distortion from a loudness number. */
 export function review(state: EngineState): Review | null {
   const { phase, matching, verdict } = state.analysis;
   if (phase !== "ready" || matching || !verdict) return null;
   const { master: m, worst, fit } = verdict;
   const edited = fit ? editEffect(m, fit) : "";
-  if ((state.params["limit.on"] ?? 1) < 0.5) {
-    return { status: "LIMIT OFF", detail: "The ceiling is inactive. Turn on LIMIT to match the goal.", problem: true,
-      action: { kind: "set", id: "limit.on", value: 1, label: "TURN LIMIT ON" } };
-  }
+  if ((state.params["limit.on"] ?? 1) < 0.5) return limitOff(state);
   if (overshoot(m) > 0.1) {
     const tp = (state.params["limit.tp"] ?? 1) >= 0.5;
     return { status: "PEAKS OVER CEILING", problem: true,
-      detail: `Peaks exceed ${level(m.ceiling)} dBTP by ${overshoot(m).toFixed(1)} dB. ${tp ? "Lower GAIN in LIMIT." : "TRUE PEAK is off."}`,
+      detail: `Capture peaks are ${overshoot(m).toFixed(1)} dB over ${level(m.ceiling)} dBTP. ${tp ? "Try a lower ceiling." : "TRUE PEAK is off."}`,
       action: tp ? showLimit : { kind: "set", id: "limit.tp", value: 1, label: "ENABLE TRUE PEAK" } };
   }
+  if (state.gainManual && miss(m) > 0.1) {
+    return { status: `MANUAL GAIN · ${signed(state.params["limit.gain"] ?? 0)} dB`,
+      detail: `${manualOffset(m)} AUTO follows the goal.`,
+      action: { kind: "auto", label: "USE AUTO" } };
+  }
   if (miss(m) > 0.1) {
-    const high = m.maxShortTerm > m.target;
-    const manual = !!fit && m.target === fit.target && miss(fit) <= 0.1 && Math.abs(state.params["limit.gain"] ?? 0) < 30;
-    const action = manual ? { kind: "set", id: "limit.target", value: LOUDNESS_TARGETS.findIndex(target => target === m.target), label: "MATCH AGAIN" } as const
-      : high ? showLimit : lowerGoal(m.target);
-    const reason = manual ? "Rematch gain after this edit." : action.kind === "set" ? "A lower goal leaves more room for hits."
-      : high ? "Lower GAIN." : "Raise the mix level.";
-    return { status: "LOUDNESS OFF TARGET", problem: true, action,
-      detail: `The loudest 3 s are ${miss(m).toFixed(1)} dB ${high ? "over" : "under"} ${level(m.target, 0)} LUFS. ${reason}` };
+    const choice = LOUDNESS_TARGETS.findIndex(lufs => lufs === m.reachableTarget);
+    const measured = `${level(m.maxShortTerm)} LUFS`;
+    const action = choice >= 0 ? { kind: "set", id: "limit.target", value: choice, label: `TRY ${level(m.reachableTarget!, 0)} LUFS` } as const : showLimit;
+    const reason = choice >= 0 ? `${level(m.reachableTarget!, 0)} is the closest clean goal.`
+      : m.maxShortTerm > m.target ? "Check the input level." : "Check the level before Masterista.";
+    return { status: `LOUDNESS OFF TARGET · ${level(m.target, 0)} LUFS goal`, problem: true, action,
+      detail: `Measured ${measured}. ${reason}` };
   }
   // An intentional club goal can itself leave less than 6 dB for transients.
   if (m.psr < Math.min(6, m.ceiling - m.target) - 1 && m.target > -14) {
-    return { status: "READY · 1 thing to know", detail: `Peaks sit just ${m.psr.toFixed(1)} dB above loudness. A lower goal can give hits more room.`, action: lowerGoal(m.target) };
+    return { status: "READY · 1 thing to know", detail: `Peaks sit just ${m.psr.toFixed(1)} dB above loudness. A lower goal can give hits more room.`, action: morePeakRoom(m.target) };
   }
   if (worst && (m.toneMatch < 80 || Math.abs(worst.excessDb) >= 3)) {
     const advice = toneAdvice(worst, state);
     if (m.toneMatch < 60) return { ...advice, status: edited ? `REVIEW TONE · ${edited}` : "REVIEW TONE" };
     return edited ? { ...advice, status: `READY · ${edited}` } : advice;
   }
+  if (quietInput(state) && !state.gainManual) {
+    return { status: `MASTER READY · Quiet mix at ${level(state.analysis.result!.input.maxShortTerm)} LUFS`,
+      quiet: true, detail: `Your floating-point DAW has headroom for ${signed(state.params["limit.gain"]!)} dB of gain. Check the master fader or Utility before Masterista.` };
+  }
   const goal = state.presets.find(p => p.id === state.preset.id);
   const match = goal ? `Matches ${goal.familyName} – ${goal.name}` : "Matches your goal";
-  return { status: `MASTER READY · ${edited || match}`, detail: "Press HEAR MATCHED MIX to compare at the same loudness." };
+  const outcome = state.gainManual && edited === "Same goal match"
+    ? `Manual gain matches ${level(m.target, 0)} LUFS` : edited || match;
+  return { status: `MASTER READY · ${outcome}`, detail: "Press HEAR MATCHED MIX to compare at the same loudness." };
 }

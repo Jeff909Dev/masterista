@@ -35,6 +35,7 @@ export type MockOptions = {
   compare: boolean;
   rejectCompare?: boolean;
   hotMix?: boolean;
+  quietMix?: boolean;
   referenceError?: NoticeCode;
   silent?: boolean;
   standalone?: boolean;
@@ -59,6 +60,7 @@ export function mockOptionsFromSearch(search: string): MockOptions {
     compare: q.get("compare") === "1",
     rejectCompare: q.get("compare") === "reject",
     hotMix: q.get("mix") === "hot",
+    quietMix: q.get("mix") === "quiet",
     referenceError,
     silent: q.get("signal") === "silent",
     standalone: q.get("standalone") === "1",
@@ -125,7 +127,8 @@ function editLabel(id: string) {
 }
 
 export function createMockEngine(options: MockOptions): Engine {
-  const mixReadings = options.hotMix ? { ...MIX, maxShortTerm: -6, integrated: -7.4, truePeak: -0.5, psr: 5.5 } : MIX;
+  const mixReadings = options.quietMix ? { ...MIX, maxShortTerm: -27.8, integrated: -30.4, truePeak: -15.7, psr: 12.1 }
+    : options.hotMix ? { ...MIX, maxShortTerm: -6, integrated: -7.4, truePeak: -0.5, psr: 5.5 } : MIX;
   let referenceError = options.referenceError;
   let noticeCode: NoticeCode | null = null;
   const gesture = new Set<string>();
@@ -138,7 +141,7 @@ export function createMockEngine(options: MockOptions): Engine {
   let solvingTicks = 0;
   let result: AnalysisResult | null = null;
   let verdict: Verdict | null = null;
-  let fittedGain = 0;
+  let gainManual = false;
   let fittedEq = 0;
   let lockedAtFit = false;
   let lastFit: LastFit | null = null;
@@ -154,22 +157,23 @@ export function createMockEngine(options: MockOptions): Engine {
   let t = options.frozen ?? 0;
   let maxOut = -70;
   let maxIn = -70;
+  let heldPeak = -96;
   let punchHit: PunchHit | null = null;
   let lastBeat = -1;
   // Match PluginState's parameter snapshots. The capture and reference file live outside history.
-  const snapshot = () => ({ params: { ...params }, presetId, modified, glueRef, presenceArmed, lastFit, verdict, fittedGain, fittedEq, lockedAtFit, master: result?.master, louderDb: result?.louderDb });
+  const snapshot = () => ({ params: { ...params }, presetId, modified, glueRef, presenceArmed, lastFit, verdict, gainManual, fittedEq, lockedAtFit, master: result?.master, louderDb: result?.louderDb });
   type Snapshot = ReturnType<typeof snapshot>;
   const slots: Record<"a" | "b", Snapshot | null> = { a: null, b: null };
   function restore(saved: Snapshot) {
     Object.assign(params, saved.params);
-    ({ presetId, modified, glueRef, presenceArmed, lastFit, verdict, fittedGain, fittedEq, lockedAtFit } = saved);
+    ({ presetId, modified, glueRef, presenceArmed, lastFit, verdict, gainManual, fittedEq, lockedAtFit } = saved);
     if (result && saved.master) result = { ...result, master: saved.master, louderDb: saved.louderDb ?? 0 };
   }
   function slotInfo(id: Slot): SlotInfo {
     if (slot === id) return { hasSettings: true, differs: false, presetId };
     const other = slots[id];
     if (!other) return { hasSettings: false, differs: false, presetId: null };
-    const differs = other.presetId !== presetId || other.glueRef !== glueRef || other.presenceArmed !== presenceArmed ||
+    const differs = other.gainManual !== gainManual || other.presetId !== presetId || other.glueRef !== glueRef || other.presenceArmed !== presenceArmed ||
       PARAMS.some(p => params[p.id] !== other.params[p.id]);
     return { hasSettings: true, differs, presetId: other.presetId };
   }
@@ -204,6 +208,7 @@ export function createMockEngine(options: MockOptions): Engine {
       smart,
       lastFit,
       presenceArmed,
+      gainManual,
       analysis: {
         phase,
         progress,
@@ -241,6 +246,8 @@ export function createMockEngine(options: MockOptions): Engine {
   /** The assistant, simplified: the goal minus the mix at the EQ's own frequencies. */
   function tailor(p: MockPreset, action?: LastFit["action"]) {
     const before = { ...params };
+    gainManual = false;
+    heldPeak = -96;
     if (!locks.eq) {
       const diff = (f: number) => {
         const d = curveAt(THIRDS, p.tone, f) - curveAt(THIRDS, MIX_TONE, f);
@@ -282,13 +289,12 @@ export function createMockEngine(options: MockOptions): Engine {
     }
     if (result) {
       if (options.scenario === "cap" && !locks.eq) params["eq.2.gain"] = 3;
-      if (options.scenario === "peak" && !locks.limit) params["limit.tp"] = 0;
+      if ((options.scenario === "peak" || options.scenario === "stale") && !locks.limit) params["limit.tp"] = 0;
       if (options.missed) params["limit.target"] = 6;
       fittedEq = params["eq.3.gain"] ?? 0;
       lockedAtFit = locks.eq;
       verdict = null;
       solve();
-      fittedGain = params["limit.gain"] ?? 0;
     }
     if (action) {
       const changes: LastFit["changes"] = { eq: [], punch: [], glue: [], stereo: [], limit: [] };
@@ -306,7 +312,7 @@ export function createMockEngine(options: MockOptions): Engine {
   }
 
   // Keep the mock capture independent of the playback clock, meter reset and bypass.
-  function solve(manual = false) {
+  function solve() {
     if (!result) return;
     const fit = verdict?.fit ?? verdict?.master ?? null;
     const target = goal();
@@ -314,9 +320,11 @@ export function createMockEngine(options: MockOptions): Engine {
     const missed = options.missed && target === -6;
     const limit = !!params["limit.on"];
     let g = target - (missed ? 1.5 : 0);
+    const automatic = Math.round((g - mixReadings.maxShortTerm + (options.quietMix ? 3.8 : 1.9)) * 100) / 100;
     if (!limit) g = mixReadings.maxShortTerm;
-    else if (manual) g = (fit?.maxShortTerm ?? g) + (params["limit.gain"] ?? 0) - fittedGain;
-    else params["limit.gain"] = Math.round((g - mixReadings.maxShortTerm + 1.9) * 100) / 100;
+    else if (gainManual) g += (params["limit.gain"] ?? 0) - automatic;
+    else params["limit.gain"] = automatic;
+    const reachableTarget = missed && limit && !gainManual ? -7 : null;
     const soft = options.scenario === "soft" && target > -9;
     const truePeak = limit ? ceiling + (params["limit.tp"] ? (soft ? -2.5 : -0.05) : 0.7) : mixReadings.truePeak;
     const move = (params["eq.3.gain"] ?? 0) - fittedEq;
@@ -331,7 +339,7 @@ export function createMockEngine(options: MockOptions): Engine {
       : note ? { hz: 40, excessDb: -3.2, band: 2, bandGainDb: params["eq.2.gain"] ?? 0,
         cause: off ? "off" : lockedAtFit ? "locked" : cap ? "limit" : "sparse" }
       : toneMatch < 100 ? { hz: 126, excessDb: 0.44, band: 2, bandGainDb: params["eq.2.gain"] ?? 0, cause: "mix" } : null;
-    verdict = { master: { maxShortTerm: g, target, truePeak, ceiling, psr: truePeak - g, toneMatch }, worst, fit };
+    verdict = { master: { maxShortTerm: g, target, truePeak, ceiling, psr: truePeak - g, toneMatch, reachableTarget }, worst, fit };
     result = { ...result, master: { maxShortTerm: g, reached: Math.abs(g - target) <= 0.1 }, louderDb: Math.round((g - mixReadings.maxShortTerm) * 10) / 10 };
   }
 
@@ -356,6 +364,8 @@ export function createMockEngine(options: MockOptions): Engine {
     analyse();
     phase = "ready";
   } else tailor(preset());
+
+  if (options.scenario === "stale") heldPeak = 0.8;
 
   // 30 Hz: meters, spectra and the analysis clock.
   const noise = (k: number) => Math.sin(t * 2.3 + k * 1.7) * 0.5 + Math.sin(t * 5.1 + k * 0.6) * 0.3;
@@ -393,20 +403,21 @@ export function createMockEngine(options: MockOptions): Engine {
     const inST = playing ? mixReadings.maxShortTerm - drop - 1.4 + 1.1 * Math.sin(t * 0.7) : -70;
     const inM = playing ? inST + 1.6 * noise(1) : -70;
     const glueGr = playing && (params["glue.on"] ?? 1) >= 0.5 ? (params["glue.amount"] ?? 0) * (1.6 + 1.2 * Math.abs(Math.sin(t * 3.1))) : 0;
-    const limitGr = playing && limitOn ? Math.max(0, gainDb - 6.5) * (0.7 + 0.5 * Math.abs(Math.sin(t * 4.3))) : 0;
+    const limitGr = playing && limitOn ? Math.max(0, gainDb - (options.quietMix ? 20.8 : 6.5)) * (0.7 + 0.5 * Math.abs(Math.sin(t * 4.3))) : 0;
     const solvedST = result ? result.master.maxShortTerm - drop - 0.9 + 0.7 * Math.sin(t * 0.7) : inST + (limitOn ? gainDb : 0) - glueGr * 0.6 - limitGr * 0.8 + 0.4;
     const outST = playing ? (compare ? inST + (result?.louderDb ?? 0) : solvedST) : -70;
     const outM = playing ? outST + 1.3 * noise(2) : -70;
     maxIn = Math.max(maxIn, inST);
     maxOut = Math.max(maxOut, playing && result && !compare && !options.breakdown ? result.master.maxShortTerm : outST);
     const ceiling = params["limit.ceiling"] ?? -1;
+    if (playing) heldPeak = Math.max(heldPeak, limitOn || compare ? ceiling - 0.15 : mixReadings.truePeak);
     const side = [1, 2, 3, 4].map((b, i) => {
       const s = params[`stereo.${b}`] ?? 0;
       return !compare && (params["stereo.on"] ?? 1) >= 0.5 ? (s <= -12 ? -42 : (mixReadings.side[i] ?? -10) + s) : (mixReadings.side[i] ?? -10);
     });
     return {
       input: { momentary: inM, shortTerm: inST, integrated: playing ? mixReadings.integrated : -70, truePeak: playing ? mixReadings.truePeak : -96, maxShortTerm: maxIn },
-      output: { momentary: outM, shortTerm: outST, integrated: playing ? outST - 1.3 : -70, truePeak: playing ? (limitOn ? ceiling - 0.15 : -1) : -96, maxShortTerm: maxOut },
+      output: { momentary: outM, shortTerm: outST, integrated: playing ? outST - 1.3 : -70, truePeak: heldPeak, maxShortTerm: maxOut },
       punchHit,
       presenceDb: playing && presenceArmed && limitOn && params["eq.on"]
         ? Math.min(1, params["eq.mix"] ?? 1) * (0.85 + 0.6 * Math.sin(t * 3.1)) : 0,
@@ -442,6 +453,7 @@ export function createMockEngine(options: MockOptions): Engine {
   queueMicrotask(tick);
 
   async function send(cmd: Command): Promise<CommandResult> {
+    if (["param.set", "compare.set", "slot.select", "history.undo", "history.redo", "meters.reset", "gain.auto"].includes(cmd.type)) heldPeak = -96;
     switch (cmd.type) {
       case "ui.ready":
         break;
@@ -449,9 +461,10 @@ export function createMockEngine(options: MockOptions): Engine {
         if (!(cmd.id in params)) return { ok: false, error: `Unknown parameter ${cmd.id}` };
         if (!gesture.has(cmd.id)) remember(editLabel(cmd.id));
         params[cmd.id] = cmd.value;
+        if (cmd.id === "limit.gain" || cmd.id === "limit.target") gainManual = cmd.id === "limit.gain";
         if (options.frozen !== null && cmd.id.startsWith("punch.")) lastBeat = -1;
         modified = true;
-        if (!gesture.has(cmd.id) && cmd.id !== "bypass") solve(cmd.id === "limit.gain");
+        if (!gesture.has(cmd.id) && cmd.id !== "bypass") solve();
         break;
       case "param.gesture":
         if (cmd.begin && !gesture.has(cmd.id)) {
@@ -460,7 +473,14 @@ export function createMockEngine(options: MockOptions): Engine {
         }
         if (!cmd.begin) {
           gesture.delete(cmd.id);
-          solve(cmd.id === "limit.gain");
+          solve();
+        }
+        break;
+      case "gain.auto":
+        if (gainManual) {
+          remember("Auto gain");
+          gainManual = false;
+          solve();
         }
         break;
       case "analysis.start":

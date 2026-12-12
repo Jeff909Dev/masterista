@@ -17,6 +17,7 @@ namespace cmd
     struct UiReady {};
     struct ParamSet { std::string id; double value; };
     struct ParamGesture { std::string id; bool begin; };
+    struct GainAuto {};
     struct AnalysisStart {};
     struct AnalysisCancel {};
     struct PresetLoad { std::string id; };
@@ -35,6 +36,6 @@ namespace cmd
 using Command = std::variant<cmd::UiReady, cmd::ParamSet, cmd::ParamGesture, cmd::AnalysisStart, cmd::AnalysisCancel,
                              cmd::PresetLoad, cmd::LockSet, cmd::SlotSelect, cmd::SlotCopy, cmd::CompareSet,
                              cmd::MetersReset, cmd::TransportSetPlaying, cmd::ReferenceChoose, cmd::ReferenceFile,
-                             cmd::HistoryUndo, cmd::HistoryRedo>;
+                             cmd::HistoryUndo, cmd::HistoryRedo, cmd::GainAuto>;
 
 } // namespace mst

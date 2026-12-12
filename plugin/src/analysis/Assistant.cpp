@@ -552,6 +552,13 @@ namespace
             }
             return achieved;
         };
+        // A locked, bypassed LIMIT still permits fitting EQ. Measure the unity
+        // branch once, without looking for a gain that cannot affect its output.
+        if (! s.limitOn)
+        {
+            const double level = at (s.gainDb);
+            return { s.gainDb, level, std::abs (level - target) <= 0.1 };
+        }
         const double flat = at (0);
         double g0 = std::clamp (target - flat, -12.0, 30.0), f0 = at (g0) - target;
         double g1 = std::clamp (g0 - f0, -12.0, 30.0), f1 = at (g1) - target;
@@ -713,6 +720,28 @@ Tailored tailor (const Section& section, const SectionAnalysis& a, const Preset&
     m.ceiling = s.ceilingDb;
     m.psr = m.truePeak - m.maxShortTerm;
     m.tone = finalRender.tone();
+    // Only a miss needs a fallback. Reuse the final pre-gain samples, keep the
+    // selected render intact and verify each candidate before offering it.
+    if (! measureOnly && s.limitOn && m.maxShortTerm < target - 0.1)
+    {
+        double maxReachable = s.gainDb >= 30 ? m.maxShortTerm : target;
+        for (auto it = kLoudnessTargets.rbegin(); it != kLoudnessTargets.rend(); ++it)
+        {
+            const double candidate = *it;
+            if (candidate >= target || candidate > maxReachable + 0.1)
+                continue;
+            const auto trial = solve (finalRender, s, candidate, FitStage::loudness, progress);
+            const double peak = finalRender.levels.truePeak;
+            if (trial.reached && peak <= s.ceilingDb + 0.1
+                && peak - trial.achieved >= std::min (6.0, s.ceilingDb - candidate) - 1)
+            {
+                m.reachableTarget = candidate;
+                break;
+            }
+            if (trial.gainDb >= 30)
+                maxReachable = trial.achieved;
+        }
+    }
     return out;
 }
 

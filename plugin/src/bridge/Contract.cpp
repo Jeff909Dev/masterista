@@ -45,7 +45,8 @@ namespace
     {
         return object ({ { "maxShortTerm", finite (m.maxShortTerm) }, { "target", m.target },
                          { "truePeak", finite (m.truePeak, -96) }, { "ceiling", m.ceiling },
-                         { "psr", finite (m.psr, 0) }, { "toneMatch", m.toneMatch } });
+                         { "psr", finite (m.psr, 0) }, { "toneMatch", m.toneMatch },
+                         { "reachableTarget", m.reachableTarget ? juce::var (*m.reachableTarget) : juce::var() } });
     }
 
     juce::var verdictVar (const std::optional<Verdict>& verdict)
@@ -101,6 +102,7 @@ std::variant<Command, std::string> parseCommand (const juce::var& v)
         return std::string ("A command is an object");
     const auto type = v["type"].toString();
     if (type == "ui.ready") return cmd::UiReady {};
+    if (type == "gain.auto") return cmd::GainAuto {};
     if (type == "analysis.start") return cmd::AnalysisStart {};
     if (type == "analysis.cancel") return cmd::AnalysisCancel {};
     if (type == "slot.copy") return cmd::SlotCopy {};
@@ -220,6 +222,7 @@ juce::var toVar (const View& view)
         { "smart", smart },
         { "lastFit", fitVar (view.lastFit) },
         { "presenceArmed", view.presenceArmed },
+        { "gainManual", view.gainManual },
         { "analysis", object ({ { "phase", phases[(size_t) std::clamp (view.phase, 0, 3)] }, { "progress", view.progress }, { "matching", view.matching },
                                 { "waiting", view.waiting.empty() ? juce::var() : juce::var (juce::String (view.waiting)) },
                                 { "verdict", verdictVar (view.verdict) },

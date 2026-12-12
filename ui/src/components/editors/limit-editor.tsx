@@ -1,10 +1,11 @@
 import { LOUDNESS_TARGETS, type EngineState } from "@shared/contract";
 import { useRef } from "react";
-import { peakRoomDb } from "../../domain/checks";
+import { manualOffset, peakRoomDb, quietInput } from "../../domain/checks";
 import { level, signed } from "../../domain/format";
 import { useEngine, useFeed } from "../../state/use-engine";
 import { useParam } from "../../state/use-param";
 import { Knob } from "../controls/knob";
+import { Segmented } from "../controls/segmented";
 import { Toggle } from "../controls/toggle";
 import { choiceIndex } from "../overlay/listbox-keys";
 import { GrHistory } from "./history";
@@ -15,6 +16,7 @@ const pos = (lufs: number) => ((Math.min(HI, Math.max(LO, lufs)) - LO) / (HI - L
 
 /** LIMIT: how loud (the goal), how high the peaks may go (the ceiling) and how hard it drives. */
 export function LimitEditor({ state }: { state: EngineState }) {
+  const { send } = useEngine();
   const target = useParam("limit.target");
   const ceiling = useParam("limit.ceiling");
   const tp = useParam("limit.tp");
@@ -22,9 +24,19 @@ export function LimitEditor({ state }: { state: EngineState }) {
   const gain = useParam("limit.gain");
   const enabled = (state.params["limit.on"] ?? 1) >= 0.5;
   const inactive = enabled ? undefined : "LIMIT is off";
-  const { phase, result, matching } = state.analysis;
-  const status = !enabled ? "OFF" : phase === "listening" ? "LISTENING" : phase === "solving" || matching ? "MATCHING"
-    : !result ? "MANUAL" : !state.analysis.verdict ? "SAVED" : result.master.reached ? "REACHED" : "MISSED";
+  const { phase, result, matching, verdict } = state.analysis;
+  const manual = state.gainManual;
+  const status = !enabled ? "OFF" : phase === "listening" ? "LISTENING" : phase === "solving" ? "FITTING"
+    : matching ? (manual ? "CHECKING" : "MATCHING") : manual ? "MANUAL" : !result ? "AUTO"
+    : !verdict ? "SAVED" : result.master.reached ? "REACHED" : "MISSED";
+  const offset = manual && enabled && verdict ? verdict.master.maxShortTerm - verdict.master.target : null;
+  const help = !enabled ? ["GAIN and DRIVE are bypassed. Peaks are uncapped.", manual ? "Switch LIMIT on to hear your manual gain." : "Switch LIMIT on to match the goal."]
+    : manual ? [verdict ? manualOffset(verdict.master) : "Manual gain stays where you set it.",
+        !result || (!matching && !verdict) ? "Press ANALYZE to fit the goal in AUTO." : "AUTO matches the goal. Other edits keep your gain."]
+    : status === "SAVED" ? ["Your settings are saved.", "Analyze again to measure the loudest part."]
+    : status === "MISSED" ? ["AUTO couldn’t reach this goal on the capture.", "See the advice above."]
+    : quietInput(state) ? [`Floating-point audio has headroom for ${signed(gain.value)} dB.`, "Check the master fader or Utility before Masterista."]
+    : ["AUTO follows the goal. Move GAIN to use MANUAL.", "A quieter goal leaves more room for hits."];
   return (
     <div className="flex h-full min-h-0 flex-col gap-2">
       <LoudnessGoal selected={Math.round(target.value)} onPick={(i) => target.set(i)} enabled={enabled}
@@ -74,24 +86,34 @@ export function LimitEditor({ state }: { state: EngineState }) {
               defaultValue={0}
               format={(v) => signed(v)}
               valueText={(v) => `${signed(v)} dB`}
-              hint={result ? "ANALYZE adjusts gain for the goal. Watch the captured master level after editing." : "Set gain by hand or press ANALYZE to match the goal"}
+              hint={manual ? "Manual gain stays set through edits and LIMIT switching. Select AUTO to match the goal." : "AUTO follows the loudness goal after ANALYZE. Move GAIN to switch to MANUAL."}
               inactive={inactive}
               onChange={gain.onChange}
               onGestureEnd={gain.onGestureEnd}
               param="limit.gain"
             />
             <div className="flex flex-col gap-1.5 pt-1">
+              <Segmented
+                ariaLabel="Gain mode"
+                value={manual}
+                segmentWidth={54}
+                options={[
+                  { value: false, label: "AUTO", title: "Match gain to the captured loudness goal. Without a capture, press ANALYZE first." },
+                  { value: true, label: "MANUAL", title: "Keep this gain through edits. AUTO, choosing a goal, REAPPLY or a new analysis returns to automatic gain." },
+                ]}
+                onChange={next => {
+                  if (next === manual) return;
+                  if (next) gain.set(gain.value);
+                  else void send({ type: "gain.auto" });
+                }}
+              />
               <Toggle on={tp.value >= 0.5} onChange={(v) => tp.set(v ? 1 : 0)} label="TRUE PEAK" height={28} title="Limit the peaks between samples too, as a DAC or an encoder will see them" param="limit.tp" />
             </div>
           </div>
-          <MasterReadings status={status} room={peakRoomDb(state, ceiling.value)} />
+          <MasterReadings status={status} offset={offset} room={peakRoomDb(state, ceiling.value)}
+            ceiling={enabled && !state.compare && !state.params.bypass ? ceiling.value : null} />
           <p className="m-0 text-[12px] leading-[16px] text-[var(--muted)]">
-            A louder goal leaves less room for hits to stand out.
-            <br />
-            {!enabled ? "Switch LIMIT on to hear these settings."
-              : status === "SAVED" ? "Analyze again to check the saved settings."
-              : status === "MISSED" ? "The capture missed the goal. See the advice above."
-              : "ANALYZE sets gain. DRIVE rounds peaks."}
+            {help[0]}<br />{help[1]}
           </p>
         </div>
         <GrHistory kind="limit" enabled={enabled} max={8} label="REDUCTION" />
@@ -101,13 +123,19 @@ export function LimitEditor({ state }: { state: EngineState }) {
 }
 
 /** What the limiter is doing for the goal, now. */
-function MasterReadings({ status, room }: { status: string; room: number }) {
+function MasterReadings({ status, room, ceiling, offset }: { status: string; room: number; ceiling: number | null; offset: number | null }) {
   const { meters } = useEngine();
   const loudest = useRef<HTMLSpanElement>(null);
   const peak = useRef<HTMLSpanElement>(null);
+  const peakLabel = useRef<HTMLSpanElement>(null);
   useFeed(meters, (m) => {
     if (loudest.current) loudest.current.textContent = level(m.output.maxShortTerm);
     if (peak.current) peak.current.textContent = level(m.output.truePeak, 1, -95);
+    if (peakLabel.current) {
+      const over = ceiling !== null && m.output.truePeak > ceiling + 0.1;
+      peakLabel.current.textContent = over ? "PEAK OVER" : "OUT PEAK";
+      peakLabel.current.style.color = over ? "var(--mst-bad)" : "";
+    }
   });
   const cell = "flex flex-col gap-0.5 px-1 whitespace-nowrap leading-[16px]";
   const label = "font-mono text-[10px] tracking-[0.1em] text-[var(--muted)]";
@@ -120,8 +148,8 @@ function MasterReadings({ status, room }: { status: string; room: number }) {
           <span ref={loudest}>{"\u2014"}</span> <span className="text-[10px] font-normal text-[var(--muted)]">LUFS</span>
         </span>
       </div>
-      <div className={cell} title="Output true peak">
-        <span className={label}>OUT PEAK</span>
+      <div className={cell} title="Highest output true peak since the last settings change or meter reset">
+        <span ref={peakLabel} className={label}>OUT PEAK</span>
         <span className={value}>
           <span ref={peak}>{"\u2014"}</span> <span className="text-[10px] font-normal text-[var(--muted)]">dBTP</span>
         </span>
@@ -130,9 +158,11 @@ function MasterReadings({ status, room }: { status: string; room: number }) {
         <span className={label}>PEAK ROOM</span>
         <span className={value}>{room.toFixed(1)} <span className="text-[10px] font-normal text-[var(--muted)]">dB</span></span>
       </div>
-      <div className={cell} title="Whether the captured master reached the loudness goal">
-        <span className={label}>GOAL</span>
-        <span className={`${value} ${status === "MISSED" ? "text-[var(--mst-bad)]!" : ""}`}>{status}</span>
+      <div className={cell} title="Loudest 3 seconds of the capture compared with the goal">
+        <span className={label}>{offset === null ? "GOAL" : "VS GOAL"}</span>
+        <span className={`${value} ${status === "MISSED" ? "text-[var(--mst-bad)]!" : ""}`}>
+          {offset === null ? status : <>{signed(offset)} <span className="text-[10px] font-normal text-[var(--muted)]">dB</span></>}
+        </span>
       </div>
     </div>
   );
@@ -193,7 +223,7 @@ function LoudnessGoal({ selected, onPick, enabled, source }: {
                 onPick(next);
                 stops.current[next]?.focus();
               }}
-              title={`Aim the loudest part at ${t} LUFS short-term`}
+              title={`Select AUTO and aim the loudest part at ${t} LUFS short-term`}
               onClick={() => onPick(i)}
               className="absolute top-2 flex min-w-6 -translate-x-1/2 cursor-pointer flex-col items-center gap-0.5 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-[#F59E0B]"
               style={{ left: `${pos(t)}%` }}

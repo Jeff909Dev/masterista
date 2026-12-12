@@ -81,7 +81,7 @@ export function LoudnessDial({ goal, source }: { goal: number; source: string })
           GOAL {level(goal, 0)}
         </span>
         <span className="font-mono text-[10px] tabular-nums tracking-[0.06em] text-[var(--muted)]">
-          PEAK <span ref={peak}>{"—"}</span> TP
+          <span title="Highest true peak since the last settings change or meter reset">PEAK</span> <span ref={peak}>{"—"}</span> TP
         </span>
       </div>
       <span className="absolute bottom-[6px] left-[22px] font-mono text-[10px] text-[var(--muted-foreground)]">{level(MIN, 0)}</span>

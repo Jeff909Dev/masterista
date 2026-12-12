@@ -46,7 +46,7 @@ const isFit = (v: unknown) => {
   });
 };
 
-const isMeasurement = (m: unknown) => isRecord(m) &&
+const isMeasurement = (m: unknown) => isRecord(m) && (m.reachableTarget === null || isNumber(m.reachableTarget)) &&
   ["maxShortTerm", "target", "truePeak", "ceiling", "psr", "toneMatch"].every(k => isNumber(m[k]));
 function isVerdict(v: unknown) {
   if (v === null) return true;
@@ -78,7 +78,7 @@ export const EVENT_GUARDS: { [E in EngineEventName]: (p: unknown) => p is Engine
     isRecord(p.locks) && isFit(p.lastFit) &&
     isRecord(p.slots) && isSlot(p.slots.a) && isSlot(p.slots.b) &&
     isRecord(p.history) && isOptionalString(p.history.undoLabel) && isOptionalString(p.history.redoLabel) &&
-    typeof p.presenceArmed === "boolean" && isOptionalString(p.noticeCode),
+    typeof p.gainManual === "boolean" && typeof p.presenceArmed === "boolean" && isOptionalString(p.noticeCode),
   meters: (p): p is EngineEventMap["meters"] =>
     isRecord(p) && isLoudness(p.input) && isLoudness(p.output) && isRecord(p.gr) && isNumber(p.correlation) && isNumbers(p.side, 4) && isRecord(p.peaks) &&
     isHit(p.punchHit) && isNumber(p.presenceDb),

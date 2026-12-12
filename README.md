@@ -25,12 +25,17 @@ the whole chain for the goal you pick:
 - **PUNCH**: more or less attack on the transients.
 - **GLUE**: bus compression in three characters: LIGHT, DYNAMIC and TIGHT.
 - **STEREO**: width in four bands, with the lows folded to mono when the goal asks for it.
-- **LIMIT**: a true-peak limiter with lookahead and an oversampled DRIVE. Its gain is solved on the
-  captured audio, so the loudest 3 seconds hit the loudness goal exactly.
+- **LIMIT** has a true-peak limiter with lookahead and an oversampled DRIVE. In **AUTO**, Masterista
+  adjusts GAIN so the loudest 3 seconds of the capture match the goal. If it falls short, it tests
+  quieter goals on that audio before suggesting one.
 
-Masterista measures the finished master on those same 12 seconds. It matches loudness again after
-each edit, except when you set GAIN by hand. BYPASS lets you hear your original mix at the master's
-loudness.
+Moving GAIN selects **MANUAL**. Your gain stays put through other edits and switching LIMIT off and
+on. **VS GOAL** shows the measured difference on the same 12 seconds. Select **AUTO** to match just
+the gain again. Choosing a goal, REAPPLY and completing a new analysis also return to AUTO.
+
+With LIMIT off, the signal after STEREO passes through without gain, drive or a ceiling. OUT PEAK
+starts over when the settings change. OUT MAX still shows the loudest 3 seconds since meter reset.
+BYPASS lets you hear your original mix at the master's loudness.
 
 - **50 goals**: House, Tech House, Techno, EDM, Hip Hop, Pop, Rock, Acoustic, Lo-fi and Streaming, each
   in five characters such as Balanced, Warm and Deep, Bright and Punchy, and Loud and Tight. The club

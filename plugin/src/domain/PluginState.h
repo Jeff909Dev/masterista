@@ -86,7 +86,7 @@ struct View
 {
     std::vector<std::pair<std::string, double>> params;
     std::string presetId;
-    bool presetModified = false, presenceArmed = false;
+    bool presetModified = false, presenceArmed = false, gainManual = false;
     std::vector<std::string> smart;
     int phase = 0;                // 0 idle, 1 listening, 2 solving, 3 ready
     double progress = 0;
@@ -137,6 +137,8 @@ public:
     std::atomic<bool> internalPlaying { false };
     /** Set when an analysis lands: the processor starts its loudness readings over. */
     std::atomic<bool> resetMeters { false };
+    /** Peak hold follows the settings that produced the output, independently of integrated LUFS. */
+    std::atomic<std::uint64_t> outputEpoch { 0 };
 
     // Written by the processor.
     std::atomic<double> sampleRate { 44100 };
@@ -181,7 +183,7 @@ private:
     {
         juce::ValueTree params;
         std::string presetId;
-        bool modified = false;
+        bool modified = false, gainManual = false;
         double glueRef = -12, presenceRatio = 0;
         std::optional<LastFit> fit;
         std::optional<GainSolution> solution;
@@ -260,7 +262,7 @@ private:
 
     mutable std::mutex lock;   // what save() reads from another thread: the fields below
     std::string presetId = kDefaultPreset;
-    std::atomic<bool> presetModified { false };
+    std::atomic<bool> presetModified { false }, gainManual { false };
     Locks locks;
     bool slotB = false;
     std::array<Snapshot, 2> slots;

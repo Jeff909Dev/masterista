@@ -77,6 +77,10 @@ void MasteristaProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     presenceDb.store (0, std::memory_order_relaxed);
     inputMeter.prepare (sampleRate);
     outputMeter.prepare (sampleRate);
+    heldPeakDb = -240;
+    peakEpoch = pluginState.outputEpoch.load();
+    peakSettling = 0;
+    meteredAudio = false;
     pluginState.capture.prepare (sampleRate);
     demo.prepare (sampleRate);
     for (auto* v : { &dryL, &dryR, &cmpL, &cmpR })
@@ -120,6 +124,7 @@ void MasteristaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     {
         inputMeter.reset();
         outputMeter.reset();
+        heldPeakDb = -240;
     }
 
     for (int start = 0; start < n; start += chunk)
@@ -147,6 +152,7 @@ void MasteristaProcessor::processChunk (float* l, float* r, int n)
     std::copy_n (r, n, dryR.data());
 
     // The master.
+    const auto epoch = st.outputEpoch.load();
     const auto settings = st.current();
     mst::ChainMeters m;
     m.punchMeter = &punchMeter;
@@ -201,7 +207,27 @@ void MasteristaProcessor::processChunk (float* l, float* r, int n)
     }
 
     // What goes out: meters and rings.
-    outputMeter.add (l, r, n);
+    if (peakEpoch.load() != epoch)
+    {
+        heldPeakDb = -240;
+        // Exclude the outgoing settings in the delay, smoothing and TP filter.
+        // The first block starts snapped to its settings, with no preceding chain.
+        peakSettling = meteredAudio ? (int) (0.03 * rate) + st.latencySamples.load() + mst::TruePeak::kTaps : 0;
+        peakEpoch = epoch;
+    }
+    meteredAudio = true;
+    const int settling = std::min (n, peakSettling);
+    if (settling > 0)
+    {
+        outputMeter.add (l, r, settling);
+        outputMeter.takeRecentPeak();
+        peakSettling -= settling;
+    }
+    if (settling < n)
+    {
+        outputMeter.add (l + settling, r + settling, n - settling);
+        heldPeakDb = std::max (heldPeakDb.load(), outputMeter.takeRecentPeak());
+    }
     float outPeakL = 0, outPeakR = 0;
     double lr = 0, ll = 0, rr = 0;
     for (int i = 0; i < n; ++i)
@@ -259,6 +285,9 @@ mst::bridge::MetersView MasteristaProcessor::takeMeters()
     };
     v.input = reading (inputMeter);
     v.output = reading (outputMeter);
+    // A stopped host can change settings without supplying another audio block.
+    v.output.truePeak = peakEpoch.load() == pluginState.outputEpoch.load() && ! resetRequested.load()
+                            ? heldPeakDb.load() : -240;
     v.glueGr = glueGr.exchange (0);
     v.limitGr = limitGr.exchange (0);
     v.punch = punchDb.exchange (0);

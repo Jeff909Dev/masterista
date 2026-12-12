@@ -117,3 +117,31 @@ it("reports the initial goal, an analysis and an unchanged reapply without imply
     ready.dispose();
   }
 });
+
+it("clears the held output over at a chain change and preserves manual gain only until a completed capture", async () => {
+  vi.useFakeTimers();
+  const engine = createMockEngine(mockOptionsFromSearch("?analysis=ready&case=stale&t=4"));
+  let state!: EngineState;
+  let peak = -96;
+  engine.on("state", s => { state = s; });
+  engine.on("meters", m => { peak = m.output.truePeak; });
+  try {
+    await engine.send({ type: "ui.ready" });
+    vi.advanceTimersByTime(100);
+    expect(peak).toBe(0.8);
+    await engine.send({ type: "param.set", id: "limit.tp", value: 1 });
+    vi.advanceTimersByTime(100);
+    expect(peak).toBeLessThan(-0.5);
+    await engine.send({ type: "param.set", id: "limit.gain", value: 17.9 });
+    await engine.send({ type: "analysis.start" });
+    await engine.send({ type: "analysis.cancel" });
+    expect(state.gainManual).toBe(true);
+    await engine.send({ type: "analysis.start" });
+    vi.advanceTimersByTime(4500);
+    expect(state.gainManual).toBe(false);
+    expect(state.analysis.phase).toBe("ready");
+  } finally {
+    engine.dispose();
+    vi.useRealTimers();
+  }
+});

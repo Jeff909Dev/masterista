@@ -928,3 +928,128 @@ TEST ("processor: 48 kHz processing cost with live PUNCH and presence metering")
     std::cout << "      48 kHz, 512 samples: " << load[2] << "% of one core\n";
     CHECK (p.takeMeters().punchHit.has_value());
 }
+
+TEST ("GAIN: manual belongs to its slot, survives LIMIT and other edits, and AUTO is undoable")
+{
+    MasteristaProcessor p;
+    p.setPlayConfigDetails (2, 2, 24000, 512);
+    p.prepareToPlay (24000, 512);
+    auto& state = p.state();
+    const auto set = [&] (const char* id, double value) { CHECK (! state.apply (cmd::ParamSet { id, value })); };
+    const auto settle = [&]
+    {
+        juce::Thread::sleep (380);
+        state.tick();
+        state.finishJobs();
+        state.finishJobs();
+        CHECK (! state.view().matching);
+    };
+    CHECK (! state.view().gainManual);
+    set ("limit.gain", 17.9);
+    const auto saved = state.save();
+    CHECK (bridge::toVar (state.view())["gainManual"]);
+    CHECK (! send (p, R"({"type":"gain.auto"})"));
+    CHECK (! state.view().gainManual);
+    CHECK (state.restore (saved.getData(), (int) saved.getSize()));
+    CHECK (state.view().gainManual);
+    state.apply (cmd::AnalysisStart {});
+    play (p, kAnalysisSeconds + 1);
+    state.finishJobs();
+    state.finishJobs();
+    CHECK (! state.view().gainManual);
+    const double automatic = param (p, "limit.gain");
+    const auto original = state.view().verdict;
+    CHECK (original && original->master.reachableTarget == std::nullopt);
+    set ("limit.gain", 17.9);
+    set ("limit.on", 0);
+    settle();
+    CHECK (state.view().gainManual);
+    NEAR (param (p, "limit.gain"), 17.9, 0.001);
+    const auto off = state.view().verdict;
+    CHECK (off && off->fit);
+    set ("limit.on", 1);
+    settle();
+    CHECK (state.view().gainManual);
+    NEAR (param (p, "limit.gain"), 17.9, 0.001);
+    CHECK (off && state.view().verdict && state.view().verdict->master.maxShortTerm > off->master.maxShortTerm);
+    set ("eq.3.gain", 0.5);
+    set ("limit.ceiling", -1.0);
+    settle();
+    NEAR (param (p, "limit.gain"), 17.9, 0.001);
+    CHECK (state.view().gainManual);
+    state.apply (cmd::SlotCopy {});
+    state.apply (cmd::GainAuto {});
+    CHECK (! state.view().gainManual);
+    state.finishJobs();
+    CHECK (state.view().result && state.view().result->reached);
+    CHECK (std::abs (param (p, "limit.gain") - 17.9) > 0.01);
+    state.apply (cmd::HistoryUndo {});
+    CHECK (state.view().gainManual);
+    NEAR (param (p, "limit.gain"), 17.9, 0.001);
+    state.apply (cmd::HistoryRedo {});
+    CHECK (! state.view().gainManual);
+    state.apply (cmd::SlotSelect { true });
+    CHECK (state.view().gainManual);
+    NEAR (param (p, "limit.gain"), 17.9, 0.001);
+    set ("limit.target", 4);
+    CHECK (! state.view().gainManual);
+    settle();
+    NEAR (state.view().result->masterMaxShortTerm, -8, 0.11);
+    set ("limit.gain", 17.9);
+    state.apply (cmd::PresetLoad { kDefaultPreset });
+    CHECK (! state.view().gainManual);
+    state.finishJobs();
+    NEAR (param (p, "limit.gain"), automatic, 0.01);
+    // A gain write arriving from the host while a solve runs supersedes that job.
+    set ("limit.target", 3);
+    juce::Thread::sleep (380);
+    state.tick();
+    auto* gain = state.apvts.getParameter ("limit.gain");
+    gain->setValueNotifyingHost (gain->convertTo0to1 (17.9f));
+    state.finishJobs();
+    settle();
+    CHECK (state.view().gainManual);
+    NEAR (param (p, "limit.gain"), 17.9, 0.001);
+}
+
+TEST ("peak hold: a chain change drops a previous over even when stopped, retaining integrated loudness")
+{
+    MasteristaProcessor p;
+    p.setPlayConfigDetails (2, 2, 48000, 512);
+    p.prepareToPlay (48000, 512);
+    const auto set = [&] (const char* id, double value) { p.state().apply (cmd::ParamSet { id, value }); };
+    set ("limit.on", 0);
+    juce::AudioBuffer<float> buffer (2, 512);
+    juce::MidiBuffer midi;
+    for (int i = 0; i < 50; ++i)
+    {
+        buffer.clear();
+        buffer.setSample (0, 100, 2.f);
+        p.processBlock (buffer, midi);
+    }
+    const auto old = p.takeMeters().output;
+    CHECK (old.truePeak > 0);
+    CHECK (std::isfinite (old.integrated));
+    set ("limit.on", 1);
+    CHECK (p.takeMeters().output.truePeak < -95);
+    CHECK (p.takeMeters().output.integrated == old.integrated);
+    const auto measure = [&]
+    {
+        play (p, 0.25);
+        const auto peak = p.takeMeters().output.truePeak;
+        CHECK (peak > -60 && peak <= 0);
+        CHECK (p.takeMeters().output.truePeak == peak);
+    };
+    measure();
+    set ("limit.ceiling", -2);
+    CHECK (p.takeMeters().output.truePeak < -95);
+    measure();
+    set ("limit.gain", 3);
+    CHECK (p.takeMeters().output.truePeak < -95);
+    measure();
+    p.state().apply (cmd::SlotSelect { true });
+    CHECK (p.takeMeters().output.truePeak < -95);
+    measure();
+    p.state().apply (cmd::PresetLoad { kDefaultPreset });
+    CHECK (p.takeMeters().output.truePeak < -95);
+}

@@ -438,3 +438,53 @@ TEST ("verdict: cap, sparse mix, lock and edits have different evidence")
     CHECK (assessMaster (m, mix, goal, s, flat).worst->cause == "edit");
     CHECK (assessMaster (m, mix, goal, s, m).worst->cause == "locked");
 }
+
+TEST ("a missed AUTO goal offers the first quieter stop that the capture can actually reach")
+{
+    auto section = demoSection (24000, 4);
+    for (auto* channel : { &section.left, &section.right })
+        for (auto& sample : *channel)
+            sample *= 0.1f;
+    const auto a = analyseSection (section);
+    const auto& goal = *library().find ("house/balanced");
+    auto s = suggest (a, goal, {}, {});
+    s.gainDb = 30;
+    s.drive = 0;
+    // Calibrate the quiet source so the highest gain falls short of a club goal.
+    const auto scale = (float) fromDb (-8.4 - masterLoudness (section, s));
+    for (auto* channel : { &section.left, &section.right })
+        for (auto& sample : *channel)
+            sample *= scale;
+    const auto mix = analyseSection (section);
+    const auto result = tailor (section, mix, goal, s, -6, false);
+    CHECK (! result.solution.reached);
+    const auto fallback = result.measured.reachableTarget;
+    CHECK (fallback && *fallback < -6);
+    if (fallback)
+    {
+        const auto verified = tailor (section, mix, goal, s, *fallback, false);
+        CHECK (verified.solution.reached);
+        CHECK (verified.measured.truePeak <= verified.measured.ceiling + 0.1);
+        CHECK (! verified.measured.reachableTarget);
+    }
+    NEAR (result.measured.maxShortTerm, masterLoudness (section, result.settings), 1e-8);
+}
+
+TEST ("a locked LIMIT in bypass still fits the other stages and leaves its stored gain alone")
+{
+    const auto section = demoSection (24000, 4);
+    const auto mix = analyseSection (section);
+    const auto& goal = *library().find ("house/balanced");
+    auto settings = suggest (mix, goal, {}, {});
+    settings.limitOn = false;
+    settings.gainDb = 17.9;
+    int passes = 0;
+    const auto fit = tailor (section, mix, goal, settings, -7, true, [&] (FitStage, int pass) { passes += pass > 0; });
+    CHECK (passes == 2);
+    CHECK (fit.solution.gainDb == settings.gainDb);
+    CHECK (! fit.measured.reachableTarget);
+    auto dry = fit.settings;
+    dry.gainDb = 0;
+    dry.drive = 0;
+    NEAR (fit.measured.maxShortTerm, masterLoudness (section, dry), 1e-8);
+}

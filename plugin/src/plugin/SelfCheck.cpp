@@ -20,7 +20,7 @@ namespace
         goal: (document.getElementById('goal-button') || {}).innerText || null,
         status: (document.querySelector('.analysis-status') || {}).innerText || null,
         analyze: ([...document.querySelectorAll('button')].find(b => /ANALY|LISTEN|TAILOR/.test(b.innerText)) || {}).innerText || null,
-        checks: [...document.querySelectorAll('[aria-label="Live output checks"] li:not([aria-hidden])')].map(li => li.innerText.replace(/\s+/g, ' ').trim()),
+        live: [...document.querySelectorAll('[aria-label="While playing"] > span')].map(e => e.innerText.replace(/\s+/g, ' ').trim()),
         width: innerWidth, height: innerHeight
     }))JS";
 }
@@ -137,8 +137,9 @@ void SelfCheck::tick (juce::WebBrowserComponent& web)
                         problems.add (juce::String (key) + ": the page shows no " + field);
                 if ((int) page["tiles"] != 5)
                     problems.add (juce::String (key) + ": " + page["tiles"].toString() + " stage tiles, not 5");
-                if (const auto* checks = page["checks"].getArray(); checks == nullptr || checks->size() != 6)
-                    problems.add (juce::String (key) + ": the six live checks are not all there");
+                // LIVE or IDLE, then the output loudness, low side, phase and limiter readouts.
+                if (const auto* live = page["live"].getArray(); live == nullptr || live->size() != 5)
+                    problems.add (juce::String (key) + ": the live readouts are not all there");
             }
             else
                 problems.add (juce::String ("the page did not answer for ") + key);

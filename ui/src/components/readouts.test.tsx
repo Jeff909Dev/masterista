@@ -75,6 +75,7 @@ it("accepts complete bridge payloads and rejects missing groups and partial hits
     { verdict: { ...state.analysis.verdict, worst: { band: 8 } } }]) {
     expect(EVENT_GUARDS.state({ ...state, analysis: { ...state.analysis, ...invalid } })).toBe(false);
   }
+  expect(EVENT_GUARDS.state({ ...state, gainManual: "yes" })).toBe(false);
   expect(EVENT_GUARDS.state({ ...state, slots: {} })).toBe(false);
   expect(EVENT_GUARDS.state({ ...state, lastFit: { ...state.lastFit, context: { "eq.4.gain": "0" } } })).toBe(false);
   expect(EVENT_GUARDS.state({ ...state, lastFit: { ...state.lastFit, changes: {} } })).toBe(false);
@@ -87,8 +88,9 @@ it.each([
   ["stage=eq", "Fitting the EQ"],
   ["stage=dynamics", "Setting dynamics"],
   ["stage=loudness", "Matching loudness"],
+  ["analysis=ready&mix=quiet", "floating-point DAW"],
   ["analysis=ready&case=cap", "SHOW IN EQ"],
-  ["analysis=ready&match=missed", "TRY −8 LUFS"],
+  ["analysis=ready&match=missed", "TRY −7 LUFS"],
   ["analysis=ready&match=pending", "Checking your edit"],
   ["analysis=ready&case=saved", "Saved settings"],
   ["analysis=ready&signal=breakdown", "MASTER READY"],

@@ -125,6 +125,8 @@ export type MasterMeasurement = {
   psr: number;
   /** Percentage of the captured master's tonal balance inside the goal's range. */
   toneMatch: number;
+  /** Nearest lower goal verified by rendering it on the capture, only on an AUTO miss. */
+  reachableTarget: number | null;
 };
 
 export type ToneDeviation = {
@@ -194,6 +196,8 @@ export type EngineState = {
   lastFit: LastFit | null;
   /** Assistant-armed 4.2 kHz bell. EQ, AMOUNT and LIMIT determine whether it sounds. */
   presenceArmed: boolean;
+  /** GAIN belongs to the producer until AUTO or a new fit/goal. */
+  gainManual: boolean;
   /** The current goal's tonal target, dB per third (normalised), and its tolerance either side. */
   target: { tone: number[]; tolerance: number[]; side: (number | null)[] };
   locks: Record<ModuleId, boolean>;
@@ -236,6 +240,7 @@ export type Meters = {
   /** Instantaneous high-mid reduction in dB, positive, 0 to 1.5. */
   presenceDb: number;
   input: Loudness;
+  /** True peak holds from the last chain change or reset. Max short-term holds from reset. */
   output: Loudness;
   /** Deepest reductions since the last tick, dB (positive). */
   gr: { glue: number; limit: number; punch: number };
@@ -266,6 +271,7 @@ export type Command =
   | { type: "ui.ready" }
   | { type: "param.set"; id: ParamId; value: number }
   | { type: "param.gesture"; id: ParamId; begin: boolean }
+  | { type: "gain.auto" }
   | { type: "analysis.start" }
   | { type: "analysis.cancel" }
   | { type: "preset.load"; id: string }

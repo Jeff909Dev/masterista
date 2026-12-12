@@ -73,6 +73,8 @@ struct MasterMeasurement
 {
     double maxShortTerm = -70, target = -9, truePeak = -96, ceiling = -1, psr = 0;
     double toneMatch = 0;
+    /** A quieter goal verified on this section with the same chain, when AUTO falls short. */
+    std::optional<double> reachableTarget;
     ThirdCurve tone {}; // retained for comparing the same third after an edit
     bool eqLocked = false;
 };

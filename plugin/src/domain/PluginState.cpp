@@ -183,7 +183,7 @@ PluginState::Snapshot PluginState::snapshot()
 {
     auto tree = apvts.copyState();
     const std::scoped_lock guard (lock);
-    return { tree, presetId, presetModified.load(), glueRef.load(), presenceRatio.load(), lastFit, solved, verdict,
+    return { tree, presetId, presetModified.load(), gainManual.load(), glueRef.load(), presenceRatio.load(), lastFit, solved, verdict,
              captureId, solveMode == SolveMode::fit, solveMode == SolveMode::match || (solveDueMs > 0 && dueMode == SolveMode::match),
              solveMode == SolveMode::measure || (solveDueMs > 0 && dueMode == SolveMode::measure) };
 }
@@ -205,6 +205,8 @@ void PluginState::restoreSnapshot (const Snapshot& saved)
         louderDb = solved && analysis ? solved->achieved - analysis->maxShortTerm : std::numeric_limits<double>::quiet_NaN();
     }
     presetModified = saved.modified;
+    gainManual = saved.gainManual;
+    ++outputEpoch;
     if (saved.fitting)
         startSolve (SolveMode::fit);
     else if (saved.matching)
@@ -282,7 +284,7 @@ SlotInfo PluginState::otherSlot (const Values& active) const
     const auto& other = slots[slotB ? 0 : 1];
     if (! other.params.isValid())
         return {};
-    bool differs = other.presetId != presetId || other.glueRef != glueRef.load() || other.presenceRatio != presenceRatio.load();
+    bool differs = other.gainManual != gainManual.load() || other.presetId != presetId || other.glueRef != glueRef.load() || other.presenceRatio != presenceRatio.load();
     for (const auto& [id, value] : active)
     {
         if (differs)
@@ -354,9 +356,12 @@ PluginState::~PluginState()
 
 void PluginState::parameterChanged (const juce::String& id, float)
 {
+    ++outputEpoch;
     bump();
     if (applying || id == "bypass")
         return;
+    if (id == "limit.gain")
+        gainManual = true;
     // A move the assistant did not make (the page's or the host's): the preset is now modified.
     // Any thread: the host's automation calls this from the audio thread, so atomics only.
     presetModified = true;
@@ -408,6 +413,8 @@ void PluginState::loadPreset (const Preset& preset, const std::string& action)
         applying = false;
     }
     presetModified = false;
+    gainManual = false;
+    ++outputEpoch;
     verdict.reset();
     if (! action.empty())
         recordFit (before, action, false);
@@ -440,6 +447,10 @@ void PluginState::startSolve (SolveMode mode)
 {
     if (! section || ! analysis)
         return;
+    // The dry branch is unity. There is no gain to solve while LIMIT is off.
+    // Re-check ownership here as well as when a delayed or queued job lands.
+    if (gainManual.load() || (mode == SolveMode::match && ! current().limitOn))
+        mode = SolveMode::measure;
     // Only the latest request can land. An older worker finishing starts the queued request.
     solveMode = mode;
     const auto generation = ++solveGeneration;
@@ -600,7 +611,7 @@ void PluginState::tick()
                 for (const auto& [id, value] : paramValues (s, true, false, false, false, false))
                     setParam (id, value);
             }
-            if (solveMode != SolveMode::measure)
+            if (solveMode != SolveMode::measure && ! gainManual.load() && current().limitOn)
                 setParam ("limit.gain", job.solution.gainDb);
             applying = false;
             if (fitting)
@@ -647,7 +658,7 @@ std::optional<std::string> PluginState::apply (const Command& command)
     {
         if (section && id != "bypass")
         {
-            dueMode = id == "limit.gain" ? SolveMode::measure : SolveMode::match;
+            dueMode = gainManual.load() || ! current().limitOn ? SolveMode::measure : SolveMode::match;
             solveDueMs = nowMs() + kResolveDelayMs;
             bump();
         }
@@ -664,6 +675,13 @@ std::optional<std::string> PluginState::apply (const Command& command)
         if (set->id != "bypass")
             invalidateSolve();
         setParam (set->id, set->value);
+        // Selecting a goal explicitly also returns to AUTO when it is already selected.
+        if (set->id == "limit.gain" || set->id == "limit.target")
+        {
+            gainManual = set->id == "limit.gain";
+            presetModified = true;
+            bump();
+        }
         if (set->id != "bypass")
             hostEdit = false;
         if (gestures.count (set->id) == 0)
@@ -684,6 +702,17 @@ std::optional<std::string> PluginState::apply (const Command& command)
         {
             param->endChangeGesture();
             scheduleSolve (g->id);
+        }
+    }
+    else if (std::holds_alternative<cmd::GainAuto> (command))
+    {
+        if (gainManual.load())
+        {
+            remember ("Auto gain");
+            invalidateSolve();
+            gainManual = false;
+            startSolve();
+            bump();
         }
     }
     else if (std::holds_alternative<cmd::AnalysisStart> (command))
@@ -728,6 +757,7 @@ std::optional<std::string> PluginState::apply (const Command& command)
             if (there.params.isValid())
                 restoreSnapshot (there);
             slotB = sel->b;
+            ++outputEpoch;
             bump();
         }
     }
@@ -743,7 +773,8 @@ std::optional<std::string> PluginState::apply (const Command& command)
     }
     else if (const auto* c = std::get_if<cmd::CompareSet> (&command))
     {
-        compare = c->on;
+        if (compare.exchange (c->on) != c->on)
+            ++outputEpoch;
         bump();
     }
     else if (const auto* t = std::get_if<cmd::TransportSetPlaying> (&command))
@@ -788,6 +819,7 @@ View PluginState::view() const
     v.slots[slotB ? 1 : 0] = { true, false, v.presetId };
     v.slots[slotB ? 0 : 1] = otherSlot (v.params);
     v.presetModified = presetModified.load();
+    v.gainManual = gainManual.load();
     v.canUndo = ! past.empty();
     v.canRedo = ! future.empty();
     if (v.canUndo)
@@ -818,7 +850,7 @@ View PluginState::view() const
     v.smart = smart;
     v.phase = phase;
     // A solve after an edit runs quietly beside the result; the one that tailors a goal is TAILORING.
-    v.matching = phase == 3 && (solveMode || solveDueMs > 0 || ! gestures.empty() || hostEdit.load());
+    v.matching = phase == 3 && section && (solveMode || solveDueMs > 0 || ! gestures.empty() || hostEdit.load());
     if (phase == 3 && ! v.matching)
         v.verdict = verdict;
     if (phase == 1)
@@ -883,6 +915,7 @@ juce::MemoryBlock PluginState::save()
         const std::scoped_lock guard (lock);
         state.setProperty ("preset", juce::String (presetId), nullptr);
         state.setProperty ("presetModified", presetModified.load(), nullptr);
+        state.setProperty ("gainManual", gainManual.load(), nullptr);
         state.setProperty ("locks", juce::String (locks.eq ? "e" : "") + (locks.punch ? "p" : "") + (locks.glue ? "g" : "")
                                      + (locks.stereo ? "s" : "") + (locks.limit ? "l" : ""), nullptr);
     }
@@ -937,6 +970,7 @@ bool PluginState::restore (const void* data, int size)
         state.removeChild (fit, nullptr);
     const auto preset = state.getProperty ("preset", kDefaultPreset).toString().toStdString();
     const bool modified = state.getProperty ("presetModified", false);
+    const bool manual = state.getProperty ("gainManual", false);
     const auto lockText = state.getProperty ("locks").toString();
     const double ref = state.getProperty ("glueRef", -12.0);
     const double ratio = state.getProperty ("presenceRatio", 0.0);
@@ -944,7 +978,7 @@ bool PluginState::restore (const void* data, int size)
     const auto smartText = state.getProperty ("smart").toString();
     const double master = state.getProperty ("master", std::numeric_limits<double>::quiet_NaN());
     const auto referenceText = state.getProperty ("reference").toString();
-    for (const auto* key : { "preset", "presetModified", "locks", "glueRef", "presenceRatio", "version", "analysis", "smart", "master", "reference" })
+    for (const auto* key : { "preset", "presetModified", "gainManual", "locks", "glueRef", "presenceRatio", "version", "analysis", "smart", "master", "reference" })
         state.removeProperty (key, nullptr);
     // A parameter the saved state lacks takes its default, as in a fresh instance.
     for (const auto& spec : paramSpecs())
@@ -993,6 +1027,8 @@ bool PluginState::restore (const void* data, int size)
         locks = { lockText.containsChar ('e'), lockText.containsChar ('p'), lockText.containsChar ('g'), lockText.containsChar ('s'), lockText.containsChar ('l') };
     }
     presetModified = modified;
+    gainManual = manual;
+    ++outputEpoch;
     section.reset();
     {
         const std::scoped_lock guard (lock);

@@ -488,6 +488,31 @@ async function checkHit(p, direction) {
   assert.equal(await p.getByText('EXAMPLE', { exact: true }).count(), 0)
 }
 
+const quietLimit = `${ready}&mix=quiet&tab=limit`
+async function setManualGain(p) {
+  const gain = p.locator('[data-param="limit.gain"]')
+  assert.equal(await gain.getAttribute('aria-valuetext'), '+24.6 dB')
+  for (let n = 0; n < 7; ++n) await gain.press('PageDown')
+  for (let n = 0; n < 3; ++n) await gain.press('ArrowUp')
+  await p.getByRole('radio', { name: 'MANUAL', checked: true }).waitFor()
+  await p.locator('.analysis-status').filter({ hasText: '6.7 dB under the −7 LUFS goal' }).waitFor()
+  assert.equal(await gain.getAttribute('aria-valuetext'), '+17.9 dB')
+  await fitButton(p).filter({ hasText: 'LIMIT GAIN +24.6 dB' }).waitFor()
+}
+async function bypassManualGain(p) {
+  await setManualGain(p)
+  await p.locator('[data-param="limit.on"]').click()
+  await p.locator('.analysis-status').filter({ hasText: 'No gain or ceiling' }).filter({ hasText: '+17.9 dB' }).waitFor()
+  await p.locator('.analysis-checks').filter({ hasText: 'LIMIT —' }).filter({ hasText: 'OUT −28' }).waitFor()
+}
+async function restoreManualGain(p) {
+  await bypassManualGain(p)
+  await p.getByRole('button', { name: 'TURN LIMIT ON' }).click()
+  await p.locator('.analysis-checks').filter({ hasText: 'OUT −14' }).waitFor()
+  await p.getByRole('radio', { name: 'MANUAL', checked: true }).waitFor()
+  await p.locator('.analysis-status').filter({ hasText: '6.7 dB under the −7 LUFS goal' }).waitFor()
+  assert.equal(await p.locator('[data-param="limit.gain"]').getAttribute('aria-valuetext'), '+17.9 dB')
+}
 const scenarios = [
   ['fit-summary', ready, async p => {
     const row = fitButton(p)
@@ -693,10 +718,10 @@ const scenarios = [
     await p.getByRole('button', { name: 'Lock EQ', exact: true }).click()
     assert.equal(await p.getByRole('button', { name: 'REAPPLY', exact: true }).isEnabled(), true)
   }],
-  ['path-missed', `${ready}&match=missed&tab=limit`, p => p.getByRole('button', { name: 'TRY −8 LUFS' }).waitFor()],
+  ['path-missed', `${ready}&match=missed&tab=limit`, p => p.getByRole('button', { name: 'TRY −7 LUFS' }).waitFor()],
   ['path-lower-goal', `${ready}&match=missed&tab=limit`, async p => {
-    await p.getByRole('button', { name: 'TRY −8 LUFS' }).click()
-    await p.getByRole('radio', { name: '-8 LUFS', checked: true }).waitFor()
+    await p.getByRole('button', { name: 'TRY −7 LUFS' }).click()
+    await p.getByRole('radio', { name: '-7 LUFS', checked: true }).waitFor()
     await p.locator('.analysis-status').filter({ hasText: 'MASTER READY' }).waitFor()
   }],
   ...['helps', 'hurts'].map((name, i) => [`path-edit-${name}`, ready, async p => {
@@ -707,7 +732,9 @@ const scenarios = [
   ['path-matching', `${ready}&match=pending`],
   ['path-gain', `${ready}&tab=limit`, async p => {
     await p.locator('[data-param="limit.gain"]').press('PageDown')
-    await p.getByRole('button', { name: 'MATCH AGAIN' }).waitFor()
+    await p.getByRole('button', { name: 'USE AUTO' }).waitFor()
+    await p.getByRole('radio', { name: 'MANUAL', checked: true }).waitFor()
+    await p.locator('.analysis-status').filter({ hasText: '1.0 dB under the −7 LUFS goal' }).waitFor()
   }],
   ['path-review-tone', ready, async p => {
     for (let k = 0; k < 8; k++) await p.locator('[data-band="3"]').press('ArrowUp')
@@ -724,6 +751,50 @@ const scenarios = [
   ['path-limit-off', ready, async p => {
     await p.locator('[data-param="limit.on"]').click()
     await p.getByRole('button', { name: 'TURN LIMIT ON' }).waitFor()
+  }],
+  ['gain-quiet-input', quietLimit, async p => {
+    await p.locator('.analysis-status').filter({ hasText: '−27.8 LUFS' }).filter({ hasText: '+24.6 dB' }).waitFor()
+    await p.getByRole('radio', { name: 'AUTO', checked: true }).waitFor()
+  }],
+  ['gain-manual', quietLimit, setManualGain],
+  ['gain-limit-off', quietLimit, bypassManualGain],
+  ['gain-kept', quietLimit, restoreManualGain],
+  ['gain-auto', quietLimit, async p => {
+    await restoreManualGain(p)
+    await p.getByRole('button', { name: 'USE AUTO' }).click()
+    await p.getByRole('radio', { name: 'AUTO', checked: true }).waitFor()
+    await p.locator('[data-param="limit.gain"][aria-valuetext="+24.6 dB"]').waitFor()
+    await p.locator('.analysis-status').filter({ hasText: 'MASTER READY' }).waitFor()
+  }],
+  ['peak-held', `${ready}&case=stale&tab=limit`, async p => {
+    await p.getByText('PEAK OVER', { exact: true }).locator('..').filter({ hasText: '0.8' }).waitFor()
+  }],
+  ['peak-cleared', `${ready}&case=stale&tab=limit`, async p => {
+    await p.getByText('PEAK OVER', { exact: true }).waitFor()
+    await p.getByRole('button', { name: 'ENABLE TRUE PEAK' }).click()
+    await p.getByText('OUT PEAK', { exact: true }).locator('..').filter({ hasText: '−0.7' }).waitFor()
+    assert.equal(await p.getByText('PEAK OVER', { exact: true }).count(), 0)
+    await p.locator('.analysis-status').filter({ hasText: 'MASTER READY' }).waitFor()
+  }],
+  ['gain-manual-at-goal', `${ready}&tab=limit`, async p => {
+    await p.getByRole('radio', { name: 'MANUAL', exact: true }).click()
+    await p.locator('.analysis-status').filter({ hasText: 'Manual gain matches −7 LUFS' }).waitFor()
+    await p.getByText('VS GOAL', { exact: true }).waitFor()
+  }],
+  ['gain-undo-auto', quietLimit, async p => {
+    await setManualGain(p)
+    await p.getByRole('radio', { name: 'AUTO', exact: true }).click()
+    await p.getByRole('button', { name: 'Undo Auto gain', exact: true }).click()
+    await p.getByRole('radio', { name: 'MANUAL', checked: true }).waitFor()
+    await p.locator('.analysis-status').filter({ hasText: '6.7 dB under' }).waitFor()
+  }],
+  ['gain-checking', `${ready}&tab=limit&match=pending`, async p => {
+    await p.locator('[data-param="limit.gain"]').press('PageDown')
+    await p.locator('.analysis-status').filter({ hasText: 'Measuring this gain' }).waitFor()
+  }],
+  ['gain-before-capture', 't=4&tab=limit', async p => {
+    await p.locator('[data-param="limit.gain"]').press('PageUp')
+    await p.locator('.analysis-status').filter({ hasText: 'MANUAL GAIN' }).waitFor()
   }],
 ]
 for (const [i, [name, query, act]] of scenarios.entries())
