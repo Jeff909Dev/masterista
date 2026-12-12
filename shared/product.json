@@ -1,7 +1,7 @@
 {
   "about": "The product's visible name, and the only place it lives. CMake, the build and installer scripts and the UI read `name`. Internal ids never change, so saved sessions keep loading: the codes Stpa and Mstr, com.stepista.masterista, the Masterista target and the mst_ bridge prefix.",
   "name": "Masterista",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "company": "Stepista",
   "bundleId": "com.stepista.masterista",
   "manufacturerCode": "Stpa",
