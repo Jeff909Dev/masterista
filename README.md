@@ -10,7 +10,7 @@ macOS, VST3 for Windows, plus a Standalone app.
 [Download Masterista](https://github.com/Jeff909Dev/masterista/releases/latest) · macOS (Apple silicon and Intel) · Windows (64-bit)
 
 <p align="center">
-  <img src="docs/images/master.png" width="600" alt="Masterista after ANALYZE: the loudness dial at -7.7 LUFS for a House goal, the five chain tiles, and the EQ's seven numbered nodes over the live spectrum of the mix, the master and the goal's tonal range">
+  <img src="docs/images/master.png" width="600" alt="Masterista after ANALYZE: the path GOAL, ANALYZE, LISTEN, REFINE with LISTEN current, the verdict MASTER READY · Matches House – Balanced, LAST FIT with what each stage changed, the loudness dial at -7.7 LUFS, the five chain tiles and the EQ's seven numbered nodes over the spectrum of the mix, the master and the goal's tonal range">
 </p>
 
 ## What it does
@@ -101,7 +101,7 @@ gh attestation verify Masterista-<version>-macOS.pkg -R Jeff909Dev/masterista
    **UNDO** takes back a change. Use slots A and B to keep two versions.
 
 <p align="center">
-  <img src="docs/images/limit.png" width="600" alt="The LIMIT stage: the loudness goal scale from -14 to -6 LUFS with -7 selected, the CEILING, DRIVE and GAIN knobs, the TRUE PEAK switch, the readings of the loudest 3 seconds and the limiter's gain reduction over time">
+  <img src="docs/images/limit.png" width="600" alt="The LIMIT stage: the loudness goal scale from -14 to -6 LUFS with -7 selected, the CEILING, DRIVE and GAIN knobs, the AUTO and MANUAL gain switch, TRUE PEAK, the readings OUT MAX, OUT PEAK, PEAK ROOM and GOAL REACHED, and the limiter's gain reduction over time">
 </p>
 
 ## How it works
