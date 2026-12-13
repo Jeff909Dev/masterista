@@ -138,6 +138,7 @@ Library parseLibrary (const std::string& json)
         }
         fam.plr = number (f, "psr", 9);
         fam.loudness = number (f, "loudness", -8);
+        fam.goal = number (f, "goal", fam.loudness);
         fam.ceiling = number (f, "ceiling", -1);
         lib.families.push_back (fam);
 
@@ -172,6 +173,7 @@ Library parseLibrary (const std::string& json)
             p.glueGr = std::max (0.0, number (f, "glueGr", 1.5) + number (c, "glue", 0));
             p.drive = std::clamp (number (f, "clip", 0.2) + number (c, "drive", 0), 0.0, 1.0);
             p.loudness = fam.loudness + number (c, "loudness", 0);
+            p.goal = fam.goal + number (c, "loudness", 0);
             p.ceiling = fam.ceiling;
             lib.presets.push_back (p);
         }

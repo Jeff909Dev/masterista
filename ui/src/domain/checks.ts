@@ -1,4 +1,4 @@
-import { LOUDNESS_TARGETS, type EngineState, type MasterMeasurement, type Meters, type ToneDeviation } from "@shared/contract";
+import { LOUDNESS_TARGETS, PARAM_BY_ID, type EngineState, type MasterMeasurement, type Meters, type ToneDeviation } from "@shared/contract";
 import { freqWithUnit, level, signed } from "./format";
 
 export function goalLufs(state: EngineState): number {
@@ -108,6 +108,13 @@ export function quietInput(state: EngineState) {
   return levelIn != null && levelIn < -20 && levelIn > -70 && (state.params["limit.gain"] ?? 0) > 0;
 }
 
+/** AUTO stopped under the goal before the top of GAIN: past that point more gain only adds limiting. */
+export function stoppedShort(state: EngineState) {
+  const m = state.analysis.verdict?.master;
+  return !!m && !state.gainManual && m.maxShortTerm < m.target - 0.1
+    && (state.params["limit.gain"] ?? 0) < (PARAM_BY_ID.get("limit.gain")?.max ?? 30);
+}
+
 export function manualOffset(m: MasterMeasurement) {
   return miss(m) <= 0.1 ? `At the ${level(m.target, 0)} LUFS goal.`
     : `${miss(m).toFixed(1)} dB ${m.maxShortTerm > m.target ? "over" : "under"} the ${level(m.target, 0)} LUFS goal.`;
@@ -135,10 +142,11 @@ export function review(state: EngineState): Review | null {
     const choice = LOUDNESS_TARGETS.findIndex(lufs => lufs === m.reachableTarget);
     const measured = `${level(m.maxShortTerm)} LUFS`;
     const action = choice >= 0 ? { kind: "set", id: "limit.target", value: choice, label: `TRY ${level(m.reachableTarget!, 0)} LUFS` } as const : showLimit;
-    const reason = choice >= 0 ? `${level(m.reachableTarget!, 0)} is the closest clean goal.`
+    const closest = choice >= 0 ? `${level(m.reachableTarget!, 0)} is the closest clean goal.` : "";
+    const cause = stoppedShort(state) ? "More gain would only add limiting." : closest ? ""
       : m.maxShortTerm > m.target ? "Check the input level." : "Check the level before Masterista.";
     return { status: `LOUDNESS OFF TARGET · ${level(m.target, 0)} LUFS goal`, problem: true, action,
-      detail: `Measured ${measured}. ${reason}` };
+      detail: [`Measured ${measured}.`, cause, closest].filter(Boolean).join(" ") };
   }
   // An intentional club goal can itself leave less than 6 dB for transients.
   if (m.psr < Math.min(6, m.ceiling - m.target) - 1 && m.target > -14) {

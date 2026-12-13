@@ -294,7 +294,7 @@ export function createMockEngine(options: MockOptions): Engine {
       params["limit.drive"] = Math.round(p.drive * 100) / 100;
       params["limit.ceiling"] = p.ceiling;
       params["limit.tp"] = 1;
-      params["limit.target"] = nearestLoudness(p.loudness);
+      params["limit.target"] = nearestLoudness(p.goal);
     }
     if (result) {
       if (options.scenario === "cap" && !locks.eq) params["eq.2.gain"] = 3;

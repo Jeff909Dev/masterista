@@ -117,7 +117,8 @@ window (WKWebView on macOS, WebView2 on Windows). It draws the state the engine 
   together by weighted least squares. Then it renders the captured section through the whole chain,
   measures what the dynamics did to the balance, and fits the EQ again.
 - **Loudness**: the limiter's input gain is solved on the captured section with secant steps until the
-  loudest 3 seconds read the goal within 0.05 LU.
+  loudest 3 seconds read the goal within 0.05 LU. It never adds a dB of gain that buys less than 0.1 LU.
+  Past that knee the limiter takes nearly all of each dB, so AUTO stops there and reports the goal as missed.
 - **Limiter**: two linked gain envelopes (a fast one for brief peaks, a slower one for sustained bass),
   peak detection by windowed-sinc reconstruction, and DRIVE at 4× oversampling. It reports its latency
   (under 3 ms) to the host.

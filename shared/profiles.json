@@ -1,5 +1,5 @@
 {
-  "about": "Presets are goals, not settings. Each family is a genre's measured target: `bands` is the long-term tonal balance as third-octave power in dB relative to the 500 Hz-2 kHz region (sub 20-60, bass 60-250, lowMid 250-500, mid 500-2k, hiMid 2-6k, air 6-20k), `side` the side-minus-mid level per stereo band (LOW <150 Hz, LOW MID 150-600, HIGH MID 600-3k, HIGH >3k; null keeps the band as it is, 'mono' folds it), `psr` the true peak over the loudest short-term loudness, `glueGr` the gain reduction the glue aims at on the loud section, `clip` the drive, `loudness` the loudest 3 s in LUFS short-term and `ceiling` the true-peak ceiling. Characters bend a family: dB moves of the target (sub, low, lowMid, presence, air) and offsets for punch, glue, drive, width and loudness. Sources: docs/research.md. `curve` names a measured balance from `curves` (third-octave dB at the 31 ISO centres from 20 Hz, normalised at 250 Hz-4 kHz) that replaces `bands`, bent by the family's `shape` like a character. The `club` curve is the median of 39 commercial house, tech-house and afro-house masters (docs/research.md § Calibration).",
+  "about": "Presets are goals, not settings. Each family is a genre's measured target: `bands` is the long-term tonal balance as third-octave power in dB relative to the 500 Hz-2 kHz region (sub 20-60, bass 60-250, lowMid 250-500, mid 500-2k, hiMid 2-6k, air 6-20k), `side` the side-minus-mid level per stereo band (LOW <150 Hz, LOW MID 150-600, HIGH MID 600-3k, HIGH >3k; null keeps the band as it is, 'mono' folds it), `psr` the true peak over the loudest short-term loudness, `glueGr` the gain reduction the glue aims at on the loud section, `clip` the drive, `loudness` the loudest 3 s in LUFS short-term that the genre's finished masters reach (the tailoring of PUNCH and STEREO is calibrated on it), `goal` the loudest 3 s Masterista aims at (default: `loudness`; no family aims above -9, which keeps the peak over loudness at 8 dB or more) and `ceiling` the true-peak ceiling. Characters bend a family: dB moves of the target (sub, low, lowMid, presence, air) and offsets for punch, glue, drive, width and loudness. Sources: docs/research.md. `curve` names a measured balance from `curves` (third-octave dB at the 31 ISO centres from 20 Hz, normalised at 250 Hz-4 kHz) that replaces `bands`, bent by the family's `shape` like a character. The `club` curve is the median of 39 commercial house, tech-house and afro-house masters (docs/research.md § Calibration).",
   "families": [
     {
       "id": "house",
@@ -24,6 +24,7 @@
       "glueGr": 1.5,
       "clip": 0.25,
       "loudness": -7,
+      "goal": -9,
       "ceiling": -0.5,
       "characters": [
         "balanced",
@@ -57,6 +58,7 @@
       "glueGr": 1.5,
       "clip": 0.3,
       "loudness": -7,
+      "goal": -9,
       "ceiling": -0.5,
       "characters": [
         "balanced",
@@ -93,6 +95,7 @@
       "glueGr": 1.5,
       "clip": 0.3,
       "loudness": -7,
+      "goal": -9,
       "ceiling": -0.5,
       "characters": [
         "balanced",
@@ -131,6 +134,7 @@
       "glueGr": 2,
       "clip": 0.35,
       "loudness": -6,
+      "goal": -9,
       "ceiling": -0.5,
       "characters": [
         "balanced",
@@ -169,6 +173,7 @@
       "glueGr": 2,
       "clip": 0.3,
       "loudness": -7,
+      "goal": -9,
       "ceiling": -1,
       "characters": [
         "balanced",
@@ -201,6 +206,7 @@
       "glueGr": 1.5,
       "clip": 0.2,
       "loudness": -7,
+      "goal": -9,
       "ceiling": -1,
       "characters": [
         "balanced",
@@ -233,6 +239,7 @@
       "glueGr": 2,
       "clip": 0.3,
       "loudness": -8,
+      "goal": -9,
       "ceiling": -1,
       "characters": [
         "balanced",

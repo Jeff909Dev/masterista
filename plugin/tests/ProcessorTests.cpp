@@ -360,7 +360,7 @@ TEST ("state: ANALYZE listens, tailors the preset and solves the loudness")
     CHECK (! v.presetModified);
     if (v.result)
     {
-        NEAR (v.result->masterMaxShortTerm, -7, 0.15);
+        NEAR (v.result->masterMaxShortTerm, -9, 0.15);   // the goal, under the -7 club masters reach
         CHECK (v.result->louderDb > 3);
     }
     CHECK (param (p, "limit.gain") > 3);
@@ -368,7 +368,7 @@ TEST ("state: ANALYZE listens, tailors the preset and solves the loudness")
     CHECK (rendered["stage"].isVoid() && rendered["remainingSeconds"].isVoid());
     CHECK (rendered["verdict"]["fit"].isVoid());
     const auto master = rendered["verdict"]["master"];
-    NEAR ((double) master["target"], -7, 1e-6);
+    NEAR ((double) master["target"], -9, 1e-6);
     NEAR ((double) master["ceiling"], param (p, "limit.ceiling"), 1e-6);
     NEAR ((double) master["maxShortTerm"], (double) rendered["result"]["master"]["maxShortTerm"], 1e-9);
     NEAR ((double) master["psr"], (double) master["truePeak"] - (double) master["maxShortTerm"], 1e-9);
@@ -393,7 +393,7 @@ TEST ("state: ANALYZE listens, tailors the preset and solves the loudness")
     juce::Thread::sleep (400);
     p.state().tick();
     p.state().finishJobs();
-    NEAR (p.state().view().result->masterMaxShortTerm, -7, 0.15);
+    NEAR (p.state().view().result->masterMaxShortTerm, -9, 0.15);
     CHECK (juce::JSON::toString (fit) == juce::JSON::toString (bridge::toVar (p.state().view())["lastFit"]));
 
     const auto edited = bridge::toVar (p.state().view())["analysis"]["verdict"];
@@ -666,12 +666,13 @@ TEST ("state: the fitted presence threshold follows EQ through session, history 
     NEAR (state.current().presenceRatio, 0, 1e-9);
 }
 
-TEST ("processor: ANALYZE publishes the fitted presence threshold for a bright club capture")
+TEST ("processor: ANALYZE publishes the fitted presence threshold for a bright capture on a loud club goal")
 {
     constexpr int rate = 48000, block = 512;
     MasteristaProcessor p;
     p.setPlayConfigDetails (2, 2, rate, block);
     p.prepareToPlay (rate, block);
+    CHECK (! send (p, R"({"type":"preset.load","id":"house/loud-tight"})"));   // -8: the band arms from -8 up
     CHECK (! send (p, R"({"type":"analysis.start"})"));
     auto x = test::pink (0.18, kAnalysisSeconds, rate, 745);
     for (int i = 0; i < x.size(); ++i)
@@ -1309,4 +1310,62 @@ TEST ("relisten: the other A/B slot's AUTO gain follows the louder capture too")
     song.settle();
     NEAR (song.gain(), followed, 0.1);
     song.checkGoalReached();
+}
+
+TEST ("drive: every goal at its own DRIVE still reaches the loudness the plug-in aims at")
+{
+    Demo demo;
+    demo.prepare (24000);
+    Section section;
+    section.sampleRate = 24000;
+    section.left.resize (4 * 24000);
+    section.right.resize (4 * 24000);
+    for (int i = 0; i < section.size(); i += 512)
+        demo.render (section.left.data() + i, section.right.data() + i, std::min (512, section.size() - i), true);
+    const auto a = analyseSection (section);
+    MasteristaProcessor p;   // no analysis: choosing a goal only sets its controls
+    for (const auto& goal : library().presets)
+    {
+        CHECK (! p.state().apply (cmd::PresetLoad { goal.id }));
+        const double target = kLoudnessTargets[(size_t) std::lround (param (p, "limit.target"))];
+        const auto solved = solveGain (section, suggest (a, goal, {}, {}), target);
+        if (! solved.reached)
+            std::cout << "  " << goal.id << " misses " << target << " at " << solved.achieved << " LUFS\n";
+        CHECK (solved.reached);
+    }
+}
+
+TEST ("drive: with DRIVE off, AUTO stops short of a -6 LUFS goal instead of crushing the master")
+{
+    MasteristaProcessor p;
+    Playback song (p);
+    song.analyse();
+    auto& state = p.state();
+    CHECK (! state.apply (cmd::ParamSet { "limit.target", 6 }));   // -6 LUFS
+    CHECK (! state.apply (cmd::ParamSet { "limit.drive", 0 }));
+    juce::Thread::sleep (400);   // the edit's solve waits for it to settle
+    song.settle();
+
+    // The page says the goal was missed, how loud the master got, and a quieter goal it reaches.
+    const auto v = state.view();
+    CHECK (v.phase == 3 && v.result && v.verdict && ! v.gainManual);
+    if (v.result && v.verdict)
+    {
+        const auto& m = v.verdict->master;
+        CHECK (! v.result->reached);
+        CHECK (m.maxShortTerm < -6.1 && m.maxShortTerm > -8);
+        NEAR (v.result->masterMaxShortTerm, m.maxShortTerm, 1e-9);
+        CHECK (m.reachableTarget && *m.reachableTarget < -6 && *m.reachableTarget <= m.maxShortTerm + 0.1);
+    }
+
+    // It stopped at the knee: the last dB of GAIN bought the master 0.1 LU, as MANUAL measures it.
+    const double gain = song.gain();
+    CHECK (gain < 30);
+    CHECK (! state.apply (cmd::ParamSet { "limit.gain", gain - 1 }));
+    juce::Thread::sleep (400);
+    song.settle();
+    const auto lower = state.view();
+    CHECK (lower.gainManual && lower.verdict);
+    if (v.verdict && lower.verdict)
+        NEAR (v.verdict->master.maxShortTerm - lower.verdict->master.maxShortTerm, 0.1, 0.02);
 }

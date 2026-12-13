@@ -439,7 +439,7 @@ void PluginState::loadPreset (const Preset& preset, const std::string& action)
     if (! keep.limit)
     {
         applying = true;
-        setParam ("limit.target", nearestLoudness (preset.loudness));
+        setParam ("limit.target", nearestLoudness (preset.goal));
         applying = false;
     }
     presetModified = false;
@@ -983,10 +983,10 @@ View PluginState::view() const
     {
         const auto stage = work ? work->stage.load() : FitStage::eq;
         v.stage = stage == FitStage::eq ? "eq" : stage == FitStage::dynamics ? "dynamics" : "loudness";
-        // Six renders per solve on a typical capture. Use the actual cost of completed
-        // passes on this machine and allow another pass near the gain limits.
+        // Seven renders per solve on a typical capture, one of them checking the knee. Use the actual
+        // cost of completed passes on this machine and allow another pass near the gain limits.
         const int completed = work ? work->passes.load() : 0;
-        const int expected = work && ! work->refineEq ? 6 : 12;
+        const int expected = work && ! work->refineEq ? 7 : 14;
         const double perPass = completed ? work->elapsedMs.load() / (1000 * completed) : 0.22 * sampleRate.load() / 44100;
         const int left = std::max (stage == FitStage::loudness ? 1 : 5, expected - completed);
         v.progress = (double) completed / (completed + left);
@@ -1120,7 +1120,7 @@ bool PluginState::restore (const void* data, int size)
                     p.stereo[(size_t) b] = (*stereo)[b];
                 p.monoLow = p.stereo[0] <= -50;
                 p.plr = r["psr"];
-                p.loudness = r["loudness"];
+                p.loudness = p.goal = r["loudness"];
                 p.ceiling = r["ceiling"];
                 p.punch = 0.1;
                 p.glueMode = GlueMode::dynamic;

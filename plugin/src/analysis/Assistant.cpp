@@ -533,6 +533,11 @@ namespace
         }
     };
 
+    // The knee: one more dB of GAIN must still buy 0.1 LU at the loudest 3 s. On the lab mixes every goal
+    // at its own DRIVE solves steeper than that (0.14 LU at the least with club goals at -7, 0.47 at -9);
+    // with DRIVE off they reach it near 6 dB of average reduction, the most mastering guides allow.
+    constexpr double kKneeLu = 0.1;
+
     GainSolution solve (Render& render, ChainSettings s, double target, FitStage stage, const FitProgress& progress)
     {
         GainSolution out;
@@ -576,6 +581,16 @@ namespace
                 break;
         }
         out.gainDb = std::round (g1 * 100) / 100;
+        // Past the knee LIMIT takes nearly all of each dB and only crushes the master: stop there, a
+        // quarter dB (0.025 LU) under it, and let the goal read as missed.
+        const auto buys = [&] (double g) { const double below = at (g - 1); return at (g) - below >= kKneeLu; };
+        if (out.gainDb > -11 && ! buys (out.gainDb))
+        {
+            double lo = -11, hi = out.gainDb;
+            while (hi - lo > 0.25)
+                (buys (0.5 * (lo + hi)) ? lo : hi) = 0.5 * (lo + hi);
+            out.gainDb = std::round (lo * 100) / 100;
+        }
         // The last trial can differ from the gain actually applied by up to 0.005 dB.
         // Measure the rounded setting, and reuse its output for the spectrum.
         out.achieved = at (out.gainDb);
@@ -724,11 +739,11 @@ Tailored tailor (const Section& section, const SectionAnalysis& a, const Preset&
     // selected render intact and verify each candidate before offering it.
     if (! measureOnly && s.limitOn && m.maxShortTerm < target - 0.1)
     {
-        double maxReachable = s.gainDb >= 30 ? m.maxShortTerm : target;
+        // The miss is the loudest AUTO goes: the top of GAIN or the knee.
         for (auto it = kLoudnessTargets.rbegin(); it != kLoudnessTargets.rend(); ++it)
         {
             const double candidate = *it;
-            if (candidate >= target || candidate > maxReachable + 0.1)
+            if (candidate >= target || candidate > m.maxShortTerm + 0.1)
                 continue;
             const auto trial = solve (finalRender, s, candidate, FitStage::loudness, progress);
             const double peak = finalRender.levels.truePeak;
@@ -738,8 +753,6 @@ Tailored tailor (const Section& section, const SectionAnalysis& a, const Preset&
                 m.reachableTarget = candidate;
                 break;
             }
-            if (trial.gainDb >= 30)
-                maxReachable = trial.achieved;
         }
     }
     return out;

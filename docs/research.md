@@ -14,16 +14,26 @@ Mastering The Mix on stereo width, FabFilter Pro-L recommended workflow, libebur
 
 ### Loudness (loudest 3 s, LUFS short-term, and ceilings)
 
-| Family | Loudness goal | Ceiling | Peak over loudness (PSR) |
-|---|---|---|---|
-| House / Tech House / Techno | -7 (club practice -6.5) | -0.5 dBTP | 7-7.5 dB |
-| EDM | -6 | -0.5 dBTP | 6 dB |
-| Hip Hop | -7 | -1 dBTP | 7 dB |
-| Pop | -7 | -1 dBTP | 8 dB |
-| Rock | -8 | -1 dBTP | 8 dB |
-| Acoustic | -12 | -1 dBTP | 12 dB |
-| Lo-fi | -9 | -1 dBTP | 9 dB |
-| Streaming | -10 (≈ -14 integrated) | -1 dBTP | 10 dB |
+| Family | Finished masters reach | Masterista aims at (goal) | Ceiling | Peak over loudness (PSR) |
+|---|---|---|---|---|
+| House / Tech House / Techno | -7 (club practice -6.5) | -9 | -0.5 dBTP | 7-7.5 dB |
+| EDM | -6 | -9 | -0.5 dBTP | 6 dB |
+| Hip Hop | -7 | -9 | -1 dBTP | 7 dB |
+| Pop | -7 | -9 | -1 dBTP | 8 dB |
+| Rock | -8 | -9 | -1 dBTP | 8 dB |
+| Acoustic | -12 | -12 | -1 dBTP | 12 dB |
+| Lo-fi | -9 | -9 | -1 dBTP | 9 dB |
+| Streaming | -10 (≈ -14 integrated) | -10 | -1 dBTP | 10 dB |
+
+**Why the goal sits under what the charts reach (2026-12-13).** At a -0.5 dBTP ceiling a -7 goal leaves
+6.5 dB of peak over loudness. MeterPlugs' Dynameter and Ian Shepherd give 8 dB as the floor "in any genre",
+with the loudest part at -10 LUFS short-term at most; iZotope puts typical limiting near 2 dB and Sound On
+Sound at 3-4 dB, 6 at most. In a level-matched listening test on two house mixes (the same master at -7
+turned down 2.6-2.7 dB against the master at -9) the -9 version won clearly. So no family aims above -9
+(PSR 8.5 at -0.5 dBTP, 8 at -1). The "reach" column still calibrates the tailoring: PUNCH and the club width
+were tuned at those levels and keep them. The solver, the club bass bell and the dynamic 4.2 kHz band follow
+the goal; the last two arm from -8 up (Loud and Tight). LOUDNESS GOAL still offers -8 to -6 for a
+producer who wants the chart level.
 
 Streaming services turn loud masters down to about -14 LUFS integrated (Spotify asks for -1 dBTP,
 -2 if louder than -14); "-1 dBTP" is advice, not what the charts do (half of the 2024 top 10 peak

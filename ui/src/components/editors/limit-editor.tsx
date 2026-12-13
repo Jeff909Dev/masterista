@@ -1,6 +1,6 @@
 import { LOUDNESS_TARGETS, type EngineState } from "@shared/contract";
 import { useRef } from "react";
-import { manualOffset, peakRoomDb, quietInput } from "../../domain/checks";
+import { manualOffset, peakRoomDb, quietInput, stoppedShort } from "../../domain/checks";
 import { level, signed } from "../../domain/format";
 import { useEngine, useFeed } from "../../state/use-engine";
 import { useParam } from "../../state/use-param";
@@ -34,7 +34,7 @@ export function LimitEditor({ state }: { state: EngineState }) {
     : manual ? [verdict ? manualOffset(verdict.master) : "Manual gain stays where you set it.",
         !result || (!matching && !verdict) ? "Press ANALYZE to fit the goal in AUTO." : "AUTO matches the goal. Other edits keep your gain."]
     : status === "SAVED" ? ["Your settings are saved.", "Analyze again to measure the loudest part."]
-    : status === "MISSED" ? ["AUTO couldn’t reach this goal on the capture.", "See the advice above."]
+    : status === "MISSED" ? [stoppedShort(state) ? "AUTO stopped where more gain only adds limiting." : "AUTO couldn’t reach this goal on the capture.", "See the advice above."]
     : quietInput(state) ? [`Floating-point audio has headroom for ${signed(gain.value)} dB.`, "Check the master fader or Utility before Masterista."]
     : ["AUTO follows the goal. Move GAIN to use MANUAL.", "A quieter goal leaves more room for hits."];
   return (

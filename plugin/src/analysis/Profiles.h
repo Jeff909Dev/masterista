@@ -23,7 +23,7 @@ struct Family
     ThirdCurve tone {};                  // normalised dB per third
     std::array<double, kStereoBands> stereo {};   // side/mid dB per stereo band
     double plr = 9;                      // true peak over max short-term, dB
-    double loudness = -8, ceiling = -1;
+    double loudness = -8, goal = -8, ceiling = -1;   // loudness: what the genre's masters reach; goal: what Masterista aims at
 };
 
 struct Preset
@@ -36,7 +36,7 @@ struct Preset
     GlueMode glueMode = GlueMode::light;
     double glueGr = 1.5;                 // dB of gain reduction on the loud section
     double drive = 0.2;                  // 0..1
-    double loudness = -8, ceiling = -1;
+    double loudness = -8, goal = -8, ceiling = -1;   // as in Family; the character's offset moves both
     bool monoLow = true;
     bool usesClubCurve = false;
 };

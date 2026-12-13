@@ -6,7 +6,7 @@ import { referenceLevel } from "../../domain/eq";
 
 type Shape = { sub?: number; low?: number; lowMid?: number; presence?: number; air?: number };
 type Character = { id: string; name: string; tone: Shape; punch?: number; glue?: number; glueMode?: string; drive?: number; loudness?: number; psr?: number; width?: number[] };
-type Family = { id: string; name: string; bands: number[]; curve?: string; shape?: Shape; side: (number | string | null)[]; psr: number; punch: number; glueMode: string; glueGr: number; clip: number; loudness: number; ceiling: number; characters: string[] };
+type Family = { id: string; name: string; bands: number[]; curve?: string; shape?: Shape; side: (number | string | null)[]; psr: number; punch: number; glueMode: string; glueGr: number; clip: number; loudness: number; goal?: number; ceiling: number; characters: string[] };
 
 export type MockPreset = PresetInfo & {
   tone: number[];
@@ -16,6 +16,7 @@ export type MockPreset = PresetInfo & {
   glueGr: number;
   drive: number;
   loudness: number;
+  goal: number;
   ceiling: number;
 };
 
@@ -83,6 +84,7 @@ export const MOCK_PRESETS: MockPreset[] = (profiles.families as Family[]).flatMa
       glueGr: Math.max(0, f.glueGr + (c.glue ?? 0)),
       drive: Math.min(1, Math.max(0, f.clip + (c.drive ?? 0))),
       loudness: f.loudness + (c.loudness ?? 0),
+      goal: (f.goal ?? f.loudness) + (c.loudness ?? 0),
       ceiling: f.ceiling,
     };
   });

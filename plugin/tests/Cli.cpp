@@ -8,6 +8,7 @@
 #include "../src/analysis/Assistant.h"
 #include "../src/analysis/Reference.h"
 #include "../src/domain/PluginState.h"
+#include "../src/plugin/Demo.h"
 #include "../src/plugin/PluginProcessor.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -221,7 +222,7 @@ int runMasterCli (int argc, char** argv)
         for (const auto& f : library().families)
             if (f.id == preset->family)
                 familyName = f.name;
-        const double target = kLoudnessTargets[(size_t) nearestLoudness (preset->loudness)];
+        const double target = kLoudnessTargets[(size_t) nearestLoudness (preset->goal)];
         const auto tailored = tailor (section, a, *preset, suggest (a, *preset, ChainSettings {}, Locks {}), target, true);
         const auto s = tailored.settings;
         const auto solved = tailored.solution;
@@ -350,6 +351,80 @@ namespace
         return { contrast[contrast.size() / 2], (int) contrast.size() };
     }
 
+    /** A mix's loudest 12 s, or the Standalone's demo loop for `demo`. */
+    std::optional<Section> sectionOf (const char* mix)
+    {
+        if (std::string (mix) == "demo")
+        {
+            Demo demo;
+            demo.prepare (48000);
+            Section s;
+            s.sampleRate = 48000;
+            s.left.resize (12 * 48000);
+            s.right.resize (12 * 48000);
+            for (int i = 0; i < s.size(); i += 512)
+                demo.render (s.left.data() + i, s.right.data() + i, std::min (512, s.size() - i), true);
+            return s;
+        }
+        const auto song = readSong (juce::File::getCurrentWorkingDirectory().getChildFile (mix));
+        if (! song || song->audio.getNumSamples() < 12 * song->rate)
+            return {};
+        return loudestSection (*song);
+    }
+
+    /** The section through the chain twice, as the solver plays it, metering LIMIT on the second trip. */
+    struct Trip { double st, tp, grMean, grMax; };
+    Trip trip (const Section& section, const ChainSettings& s)
+    {
+        constexpr int block = 32;   // a block's deepest reduction, so short blocks average close to per sample
+        MasterChain chain;
+        chain.prepare (section.sampleRate, block);
+        chain.snapTo (s);
+        std::vector<float> l, r;
+        double sum = 0, deepest = 0;
+        int blocks = 0;
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            l = section.left;
+            r = section.right;
+            for (int i = 0; i < section.size(); i += block)
+            {
+                ChainMeters m;
+                chain.process (l.data() + i, r.data() + i, std::min (block, section.size() - i), s, m);
+                if (pass == 1)
+                {
+                    sum += m.limitGrDb;
+                    deepest = std::max (deepest, (double) m.limitGrDb);
+                    ++blocks;
+                }
+            }
+        }
+        const auto v = measure (l.data(), r.data(), section.size(), section.sampleRate);
+        return { v.maxShortTerm, v.truePeak, sum / std::max (1, blocks), deepest };
+    }
+
+    /** The loudness the plug-in aims at for `goal`. With `clubLufs` the families at -8 LUFS or louder aim
+        there instead, each character keeping its offset. */
+    double targetOf (MasteristaProcessor& p, const Preset& goal, double clubLufs)
+    {
+        for (const auto& f : library().families)
+            if (f.id == goal.family && f.loudness >= -8 && std::isfinite (clubLufs))
+                return kLoudnessTargets[(size_t) nearestLoudness (clubLufs + goal.loudness - f.loudness)];
+        p.state().apply (cmd::PresetLoad { goal.id });
+        return kLoudnessTargets[(size_t) std::lround (p.state().apvts.getRawParameterValue ("limit.target")->load())];
+    }
+
+    /** The goal fitted by ANALYZE at `target`, then AUTO's answer once DRIVE moves to `drive` (NaN: the goal's). */
+    Tailored autoFit (const Section& section, const SectionAnalysis& a, const Preset& goal, double target, double drive)
+    {
+        auto fit = tailor (section, a, goal, suggest (a, goal, {}, {}), target, true);
+        if (! std::isfinite (drive))
+            return fit;
+        auto s = fit.settings;
+        s.drive = drive;
+        return tailor (section, a, goal, s, target, false);
+    }
+
     int measureSong (const char* source, const char* master, const char* goal)
     {
         const auto input = readSong (juce::File::getCurrentWorkingDirectory().getChildFile (source));
@@ -403,7 +478,7 @@ int runMeasureCli (int argc, char** argv)
         if (! song || ! preset || song->audio.getNumSamples() < 12 * song->rate)
             return 2;
         const auto section = loudestSection (*song);
-        const double target = kLoudnessTargets[(size_t) nearestLoudness (preset->loudness)];
+        const double target = kLoudnessTargets[(size_t) nearestLoudness (preset->goal)];
         using Clock = std::chrono::steady_clock;
         using Ms = std::chrono::duration<double, std::milli>;
         std::cout << "Hz\tseconds\tanalysis_ms\tfit_ms\ttotal_ms\tgain_db\tLUFS\tdBTP\tPSR\tmatch_pct\tworst_Hz\texcess_dB\tcause\n";
@@ -422,6 +497,53 @@ int runMeasureCli (int argc, char** argv)
                       << '\t' << fit.solution.gainDb << '\t' << fit.solution.achieved << '\t' << verdict.master.truePeak
                       << '\t' << verdict.master.psr << '\t' << verdict.master.toneMatch << '\t' << worst.hz
                       << '\t' << worst.excessDb << '\t' << worst.cause << std::endl;
+        }
+        return 0;
+    }
+    if ((mode == "curve" && argc >= 5 && argc <= 7) || (mode == "presets" && argc >= 4 && argc <= 6))
+    {
+        const auto section = sectionOf (argv[3]);
+        if (! section)
+            return 2;
+        const auto a = analyseSection (*section);
+        // [drive|default] [club LUFS]: the goals' own DRIVE and loudness unless given.
+        const int first = mode == "curve" ? 5 : 4;
+        const auto option = [&] (int i) { return argc > i && std::string (argv[i]) != "default" ? std::atof (argv[i]) : NAN; };
+        const double drive = option (first), club = option (first + 1);
+        MasteristaProcessor plugin;   // no analysis: choosing a goal only sets its controls
+        std::cout << "goal\tDRIVE\ttarget\tgain_dB\tST_max\treached\treachable\tdBTP\tPSR\tGR_mean\tGR_max\tlast_dB_bought\n";
+        const auto row = [&] (const Preset& goal, const Tailored& t)
+        {
+            const auto v = trip (*section, t.settings);
+            auto below = t.settings;
+            below.gainDb -= 1;
+            std::cout << goal.id << '\t' << t.settings.drive << '\t' << t.measured.target << '\t' << t.solution.gainDb << '\t'
+                      << t.solution.achieved << '\t' << t.solution.reached << '\t' << t.measured.reachableTarget.value_or (NAN)
+                      << '\t' << v.tp << '\t' << v.tp - v.st << '\t' << v.grMean << '\t' << v.grMax
+                      << '\t' << v.st - trip (*section, below).st << std::endl;
+        };
+        if (mode == "presets")
+        {
+            for (const auto& goal : library().presets)
+                row (goal, autoFit (*section, a, goal, targetOf (plugin, goal, club), drive));
+            return 0;
+        }
+        const auto* goal = library().find (argv[4]);
+        if (! goal)
+            return 2;
+        const auto fit = autoFit (*section, a, *goal, targetOf (plugin, *goal, club), drive);
+        row (*goal, fit);
+        // Every 0.5 dB of GAIN: what it buys at the loudest 3 s, and what LIMIT takes for it.
+        std::cout << "gain_dB\tST_max\tslope\tdBTP\tPSR\tGR_mean\tGR_max\n";
+        auto s = fit.settings;
+        double last = NAN;
+        for (int step = -24; step <= 60; ++step)
+        {
+            s.gainDb = step * 0.5;
+            const auto v = trip (*section, s);
+            std::cout << s.gainDb << '\t' << v.st << '\t' << (v.st - last) / 0.5 << '\t' << v.tp << '\t' << v.tp - v.st
+                      << '\t' << v.grMean << '\t' << v.grMax << std::endl;
+            last = v.st;
         }
         return 0;
     }
@@ -482,7 +604,7 @@ int runMeasureCli (int argc, char** argv)
     }
     if ((mode != "probes" && mode != "presence") || argc > (mode == "presence" ? 4 : 3))
     {
-        std::cerr << "usage: --measure [probes | presence [ratio] | cpu | fit <mix> <goal> | thirds <files...> | survey <files...> | song <mix> <master> <goal>]\n";
+        std::cerr << "usage: --measure [probes | presence [ratio] | cpu | fit <mix> <goal> | curve <mix|demo> <goal> [drive|default] [club LUFS] | presets <mix|demo> [drive|default] [club LUFS] | thirds <files...> | survey <files...> | song <mix> <master> <goal>]\n";
         return 2;
     }
     double ratio = mode == "presence" ? 0.58 : 0;

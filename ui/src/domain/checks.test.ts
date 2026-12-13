@@ -80,7 +80,9 @@ describe("the capture verdict", () => {
     expect(review(read())?.problem).toBeFalsy();
     await send({ type: "gain.auto" });
     expect(read().params["limit.gain"]).toBe(gain);
-    expect(review(session("case=soft").read())?.action).toMatchObject({ id: "limit.target", label: "TRY −9 LUFS" });
+    const soft = session("case=soft");
+    await soft.send({ type: "param.set", id: "limit.target", value: 5 });   // −7: louder than the presets aim
+    expect(review(soft.read())?.action).toMatchObject({ id: "limit.target", label: "TRY −9 LUFS" });
   });
   it("compares all edits with one fit and restores the baseline on undo", async () => {
     const { read, send } = session();
@@ -105,24 +107,24 @@ describe("gain ownership and current peaks", () => {
     const { read, send } = session("mix=quiet");
     const start = read();
     expect(start.gainManual).toBe(false);
-    expect(start.params["limit.gain"]).toBe(24.6);
+    expect(start.params["limit.gain"]).toBe(22.6);
     expect(review(start)).toMatchObject({ quiet: true });
-    expect(review(start)?.detail).toContain("+24.6 dB");
+    expect(review(start)?.detail).toContain("+22.6 dB");
     expect(review(start)?.detail).toContain("Utility");
     await send({ type: "param.set", id: "limit.gain", value: 17.9 });
     expect(read().gainManual).toBe(true);
-    expect(review(read())?.detail).toContain("6.7 dB under the −7 LUFS goal");
+    expect(review(read())?.detail).toContain("4.7 dB under the −9 LUFS goal");
     await send({ type: "param.set", id: "limit.on", value: 0 });
     expect(review(read())?.detail).toContain("Bypassing +17.9 dB");
     expect(read().analysis.verdict?.master.maxShortTerm).toBe(-27.8);
     await send({ type: "param.set", id: "limit.on", value: 1 });
     await send({ type: "param.set", id: "eq.4.gain", value: -2 });
     expect(read().params["limit.gain"]).toBe(17.9);
-    expect(read().lastFit?.gainDb).toBe(24.6);
+    expect(read().lastFit?.gainDb).toBe(22.6);
     expect(review(read())?.action?.kind).toBe("auto");
     await send({ type: "gain.auto" });
     expect(read().gainManual).toBe(false);
-    expect(read().params["limit.gain"]).toBe(24.6);
+    expect(read().params["limit.gain"]).toBe(22.6);
     expect(read().params["eq.4.gain"]).toBe(-2);
     await send({ type: "history.undo" });
     expect(read().gainManual).toBe(true);

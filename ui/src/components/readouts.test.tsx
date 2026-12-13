@@ -52,13 +52,13 @@ it("draws the last fit, labeled history, measured hit, dynamic band and goal hea
   expect(html).toContain("TONE MATCH");
   expect(html).toContain("88%");
   expect(html).toContain('aria-label="While playing"');
-  expect(html).toContain("EQ 80 Hz 0→+2.1 dB · PUNCH 0→+20 · LIMIT GAIN +10.3 dB");
+  expect(html).toContain("EQ 80 Hz 0→+2.1 dB · PUNCH 0→+20 · LIMIT GAIN +8.3 dB");
   expect(html).toContain('aria-label="Undo EQ band 3 gain"');
   expect(html).toContain('title="Undo EQ band 3 gain"');
   expect(html).toContain("LAST HIT · 150 ms");
   expect(html).not.toContain("EXAMPLE");
   expect(html).toContain("DYNAMIC 4.2 kHz");
-  expect(html).toMatch(/PEAK ROOM<\/span><span[^>]*>6\.5 /);
+  expect(html).toMatch(/PEAK ROOM<\/span><span[^>]*>8\.5 /);
   expect(markup(state)).toContain("EXAMPLE");
 });
 

@@ -112,7 +112,7 @@ it("reports the initial goal, an analysis and an unchanged reapply without imply
     await ready.send({ type: "param.set", id: "eq.4.gain", value: 0.5 });
     await ready.send({ type: "lock.set", module: "eq", locked: true });
     await ready.send({ type: "preset.load", id: state.preset.id });
-    expect(fitSummary(state.lastFit!)).toBe("No settings changed · LIMIT GAIN +10.3 dB");
+    expect(fitSummary(state.lastFit!)).toBe("No settings changed · LIMIT GAIN +8.3 dB");
   } finally {
     ready.dispose();
   }

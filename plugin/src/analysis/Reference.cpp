@@ -82,7 +82,7 @@ std::optional<Preset> referenceGoal (const juce::File& file)
     p.glueMode = GlueMode::dynamic;
     p.glueGr = 1.5;
     p.drive = 0.2;
-    p.loudness = a.maxShortTerm;
+    p.loudness = p.goal = a.maxShortTerm;
     p.ceiling = a.truePeak > -0.6 ? -0.5 : -1.0;
     return p;
 }
