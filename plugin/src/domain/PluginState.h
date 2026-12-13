@@ -23,9 +23,11 @@ namespace mst
 
 inline constexpr double kAnalysisSeconds = 12;
 inline constexpr const char* kDefaultPreset = "house/balanced";
+/** How far the music may stray from the captured section's loudest 3 s before AUTO listens again (LU). */
+inline constexpr double kRelistenLu = 1;
 
-/** The section ANALYZE hears: the audio thread copies the incoming song into it while armed,
-    skipping silence, until it holds kAnalysisSeconds. */
+/** The section ANALYZE hears. The audio thread keeps the last kAnalysisSeconds of the incoming song
+    in a ring, skipping silence; once armed, the section is what arrives until it holds kAnalysisSeconds. */
 class Capture
 {
 public:
@@ -33,23 +35,25 @@ public:
 
     /** Before playback (prepareToPlay): sized for kAnalysisSeconds at this rate. */
     void prepare (double sampleRate);
-    void arm() noexcept;
+    /** The section starts with up to `prerollSeconds` of the song already heard. */
+    void arm (double prerollSeconds = 0) noexcept;
     void disarm() noexcept       { state.store (idle); }
     /** Audio thread. */
     void push (const float* left, const float* right, int n) noexcept;
 
-    State current() const noexcept      { return (State) state.load(); }
-    double secondsHeard() const noexcept { return count.load() / rate; }
+    State current() const noexcept      { const int s = state.load(); return s == starting ? armed : (State) s; }
+    double secondsHeard() const noexcept { return current() == idle ? 0 : count.load() / rate; }
     /** Blocks the audio thread has offered since arm(), heard or silent. */
     std::uint64_t offered() const noexcept { return blocks.load(); }
     /** Message thread, once full. */
     Section take() const;
 
 private:
+    static constexpr int starting = 3;   // armed; the audio thread has yet to take the preroll
     std::vector<float> left, right;
     double rate = 44100;
-    int capacity = 0;
-    std::atomic<int> state { idle }, count { 0 };
+    int capacity = 0, heldSamples = 0;   // heldSamples: audio thread only
+    std::atomic<int> state { idle }, count { 0 }, head { 0 }, preroll { 0 };
     std::atomic<std::uint64_t> blocks { 0 };
 };
 
@@ -94,6 +98,7 @@ struct View
     std::optional<ResultView> result;
     std::optional<Verdict> verdict;
     std::string stage;
+    std::string relisten;        // why it listens without ANALYZE: "louder", "restore", or empty
     double remainingSeconds = 0;
     std::optional<LastFit> lastFit;
     ThirdCurve targetTone {};
@@ -141,6 +146,8 @@ public:
     std::atomic<std::uint64_t> outputEpoch { 0 };
 
     // Written by the processor.
+    /** The input's short-term loudness now, NaN while the host renders offline. */
+    std::atomic<double> heardLufs { std::numeric_limits<double>::quiet_NaN() };
     std::atomic<double> sampleRate { 44100 };
     std::atomic<int> latencySamples { 0 };
     std::atomic<bool> playing { false };
@@ -192,10 +199,18 @@ private:
         bool fitting = false, matching = false, measuring = false;
     };
     Snapshot snapshot();
-    void restoreSnapshot (const Snapshot& snapshot);
+    /** `follow`: an AUTO gain solved on an older capture is solved again on this one (A/B). */
+    void restoreSnapshot (const Snapshot& snapshot, bool follow = false);
     // A fit may refine EQ. A measurement checks restored settings without moving the gain.
     enum class SolveMode { match, fit, measure };
     void startSolve (SolveMode mode = SolveMode::match);
+    // AUTO trusts its gain only for music as loud as the section it was solved on. Louder music, or a
+    // reopened session (its audio is not saved), makes the capture listen again on its own.
+    enum class Relisten { none, louder, restore };
+    void relistenFor (Relisten reason);
+    void followHeard();
+    /** What the assistant measured on the section and no control shows (GLUE's reference) follows a new capture. */
+    void followSection();
     void bump() noexcept { changes.fetch_add (1, std::memory_order_relaxed); }
 
     struct AnalysisJob
@@ -252,6 +267,11 @@ private:
         std::atomic<double> elapsedMs { 0 };
     };
     std::shared_ptr<FitWork> work;
+    Relisten relisten = Relisten::none;
+    // trustedLufs: the loudest short-term the gain is known to suit. loudest: the most heard while
+    // listening again. loweredDb: how far GAIN sits under the solve for the section, meanwhile.
+    double trustedLufs = -std::numeric_limits<double>::infinity();
+    double loudest = -std::numeric_limits<double>::infinity(), loweredDb = 0;
     bool lastPlaying = false;
     std::atomic<bool> hostEdit { false };
     std::optional<SolveMode> solveMode;

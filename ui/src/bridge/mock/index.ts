@@ -18,6 +18,7 @@ import {
   type ModuleId,
   type NoticeCode,
   type PunchHit,
+  type Relisten,
   type Slot,
   type SlotInfo,
   type SpectrumFrame,
@@ -46,6 +47,8 @@ export type MockOptions = {
   scenario?: string;
   stage?: FitStage;
   breakdown?: boolean;
+  /** Start analysed and listening again on its own: a louder part, or a reopened session. */
+  relisten?: Relisten;
   /** Freeze time at this many seconds: the screenshots are the same every run. */
   frozen: number | null;
 };
@@ -71,6 +74,7 @@ export function mockOptionsFromSearch(search: string): MockOptions {
     scenario: q.get("case") ?? undefined,
     stage: (["eq", "dynamics", "loudness"] as const).find(id => id === q.get("stage")),
     breakdown: q.get("signal") === "breakdown",
+    relisten: (["louder", "restore"] as const).find(id => id === q.get("relisten")),
     frozen: q.has("t") ? Number(q.get("t")) : null,
   };
 }
@@ -137,6 +141,9 @@ export function createMockEngine(options: MockOptions): Engine {
   let presetId = options.preset;
   let modified = false;
   let phase: EngineState["analysis"]["phase"] = "idle";
+  let relisten: Relisten | null = null;
+  // A reopened session waits this many ticks for music as loud as its analysis.
+  let gateTicks = 0;
   let heard = 0;
   let solvingTicks = 0;
   let result: AnalysisResult | null = null;
@@ -215,10 +222,12 @@ export function createMockEngine(options: MockOptions): Engine {
         stage,
         remainingSeconds: stage ? (1 - progress) * 2.6 : null,
         verdict: phase === "ready" && !matching && options.scenario !== "saved" ? verdict : null,
-        waiting: phase === "listening" && !playing
-          ? transport ? "No signal. Check that audio reaches the master bus." : options.standalone ? "Start the demo loop to continue." : "Play the loudest part in your DAW."
+        waiting: phase !== "listening" ? null
+          : !playing && transport ? "No signal. Check that audio reaches the master bus."
+          : !playing || gateTicks > 0 ? options.standalone ? "Start the demo loop to continue." : "Play the loudest part in your DAW."
           : null,
         matching,
+        relisten,
         result,
       },
       target: { tone: p.tone, tolerance: THIRDS.map((_, i) => tolerance(i)), side: p.side },
@@ -363,6 +372,16 @@ export function createMockEngine(options: MockOptions): Engine {
   } else if (options.analysed) {
     analyse();
     phase = "ready";
+    if (options.relisten === "louder") {
+      // What the engine does at once: GAIN comes down by the excess, and the capture opens with the 3 s heard.
+      remember("Louder part");
+      params["limit.gain"] = Math.round(((params["limit.gain"] ?? 0) - 6) * 100) / 100;
+      heard = 3;
+    } else if (options.relisten) gateTicks = 45;
+    if (options.relisten) {
+      relisten = options.relisten;
+      phase = "listening";
+    }
   } else tailor(preset());
 
   if (options.scenario === "stale") heldPeak = 0.8;
@@ -371,7 +390,10 @@ export function createMockEngine(options: MockOptions): Engine {
   const noise = (k: number) => Math.sin(t * 2.3 + k * 1.7) * 0.5 + Math.sin(t * 5.1 + k * 0.6) * 0.3;
   const tick = () => {
     if (options.frozen === null) t += 1 / 30;
-    if (phase === "listening" && playing) {
+    if (phase === "listening" && playing && gateTicks > 0) {
+      gateTicks--;
+      pushState();
+    } else if (phase === "listening" && playing) {
       heard = Math.min(ANALYSIS_SECONDS, heard + SPEED / 30);
       if (heard >= ANALYSIS_SECONDS) {
         phase = "solving";
@@ -380,7 +402,9 @@ export function createMockEngine(options: MockOptions): Engine {
       pushState();
     } else if (phase === "solving" && !options.stage) {
       if (--solvingTicks <= 0) {
-        remember("Analysis");
+        // Listening again belongs to the step that started it.
+        if (!relisten) remember("Analysis");
+        relisten = null;
         analyse();
         phase = "ready";
       }
@@ -485,10 +509,14 @@ export function createMockEngine(options: MockOptions): Engine {
         break;
       case "analysis.start":
         phase = "listening";
+        relisten = null;
+        gateTicks = 0;
         heard = 0;
         break;
       case "analysis.cancel":
         phase = result ? "ready" : "idle";
+        relisten = null;
+        gateTicks = 0;
         break;
       case "preset.load": {
         const p = all().find((x) => x.id === cmd.id);

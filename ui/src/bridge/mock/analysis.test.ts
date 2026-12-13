@@ -145,3 +145,28 @@ it("clears the held output over at a chain change and preserves manual gain only
     vi.useRealTimers();
   }
 });
+
+it("listens again on its own as one undoable step, and a reopened session waits for the song", async () => {
+  vi.useFakeTimers();
+  const louder = createMockEngine(mockOptionsFromSearch("?analysis=ready&relisten=louder&t=4"));
+  const reopened = createMockEngine(mockOptionsFromSearch("?analysis=ready&relisten=restore&t=4"));
+  try {
+    let a: EngineState | null = null;
+    let b: EngineState | null = null;
+    louder.on("state", (state) => { a = state; });
+    reopened.on("state", (state) => { b = state; });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(a!.analysis).toMatchObject({ phase: "listening", relisten: "louder", waiting: null });
+    expect(a!.history.undoLabel).toBe("Louder part");
+    expect(b!.analysis).toMatchObject({ phase: "listening", relisten: "restore", waiting: "Play the loudest part in your DAW." });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(b!.analysis).toMatchObject({ phase: "listening", relisten: "restore", waiting: null });
+    await vi.advanceTimersByTimeAsync(6000);
+    for (const state of [a!, b!]) expect(state.analysis).toMatchObject({ phase: "ready", relisten: null });
+    expect(a!.history.undoLabel).toBe("Louder part");
+  } finally {
+    louder.dispose();
+    reopened.dispose();
+    vi.useRealTimers();
+  }
+});

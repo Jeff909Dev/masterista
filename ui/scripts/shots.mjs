@@ -796,6 +796,19 @@ const scenarios = [
     await p.locator('[data-param="limit.gain"]').press('PageUp')
     await p.locator('.analysis-status').filter({ hasText: 'MANUAL GAIN' }).waitFor()
   }],
+  ['relisten-louder', `${ready}&relisten=louder`, async p => {
+    const status = p.locator('.analysis-status')
+    await status.getByText('Louder part heard · listening again', { exact: true }).waitFor()
+    await status.getByText('GAIN lowered for now. Keep playing to fit it exactly.', { exact: true }).waitFor()
+    await p.getByRole('button', { name: 'LISTENING' }).waitFor()
+    await p.getByRole('button', { name: 'CANCEL' }).waitFor()
+    await p.locator('header').getByRole('button', { name: 'Undo Louder part', exact: true }).waitFor()
+  }],
+  ['relisten-restore', `${ready}&relisten=restore`, async p => {
+    await p.locator('.analysis-status').getByText('Reopened session · listening for the song', { exact: true }).waitFor()
+    await waiting(p)
+    await p.locator('.analysis-status').getByText('Play the loudest part in your DAW.', { exact: true }).waitFor()
+  }],
 ]
 for (const [i, [name, query, act]] of scenarios.entries())
   for (const [suffix, size] of [['min', min], ['default', undefined], ['max', max]])

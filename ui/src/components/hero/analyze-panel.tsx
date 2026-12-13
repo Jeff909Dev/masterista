@@ -14,6 +14,14 @@ type Inspect = (stage: "eq" | "limit", node?: { band: number; hz: number }) => v
 
 function guidance(state: EngineState, listened: boolean): Review & { step: Step } {
   const a = state.analysis;
+  if (a.phase === "listening" && a.relisten === "louder") return {
+    step: "ANALYZE", status: "Louder part heard · listening again",
+    detail: a.waiting || "GAIN lowered for now. Keep playing to fit it exactly.",
+  };
+  if (a.phase === "listening" && a.relisten === "restore") return {
+    step: "ANALYZE", status: "Reopened session · listening for the song",
+    detail: a.waiting || "Sessions keep no audio. Keep playing to fit the goal.",
+  };
   if (a.phase === "listening") return {
     step: "ANALYZE", status: a.waiting ? "Waiting for music" : "Listening to the loudest part",
     detail: a.waiting || "Keep playing. Silence pauses the count.",

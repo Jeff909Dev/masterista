@@ -227,6 +227,7 @@ juce::var toVar (const View& view)
                                 { "waiting", view.waiting.empty() ? juce::var() : juce::var (juce::String (view.waiting)) },
                                 { "verdict", verdictVar (view.verdict) },
                                 { "stage", view.stage.empty() ? juce::var() : juce::var (juce::String (view.stage)) },
+                                { "relisten", view.relisten.empty() ? juce::var() : juce::var (juce::String (view.relisten)) },
                                 { "remainingSeconds", view.stage.empty() ? juce::var() : juce::var (view.remainingSeconds) },
                                 { "result", result } }) },
         { "target", object ({ { "tone", list (view.targetTone, -60) }, { "tolerance", tolerance }, { "side", side } }) },

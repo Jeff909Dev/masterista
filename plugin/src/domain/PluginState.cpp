@@ -11,6 +11,9 @@ namespace
     constexpr int kStateVersion = 1;
     constexpr double kResolveDelayMs = 350;
     constexpr double kSilentBlockDb = -50;
+    // A capture that listens again opens with the 3 s that set it off, so its loudest 3 s are at least
+    // that loud: each new section is louder than the last, and the listening cannot repeat for one part.
+    constexpr double kPrerollSeconds = 3;
 
     double nowMs() { return juce::Time::getMillisecondCounterHiRes(); }
 
@@ -127,42 +130,66 @@ void Capture::prepare (double sampleRate)
     capacity = (int) std::ceil (kAnalysisSeconds * sampleRate);
     left.assign ((size_t) capacity, 0.0f);
     right.assign ((size_t) capacity, 0.0f);
+    head = 0;
+    heldSamples = 0;
     if (state.load() != idle)
         arm();
 }
 
-void Capture::arm() noexcept
+void Capture::arm (double prerollSeconds) noexcept
 {
+    preroll.store ((int) std::lround (prerollSeconds * rate));
     count.store (0);
     blocks.store (0);
-    state.store (armed);
+    state.store (starting, std::memory_order_release);
 }
 
 void Capture::push (const float* l, const float* r, int n) noexcept
 {
-    if (state.load (std::memory_order_acquire) != armed || capacity == 0)
+    int s = state.load (std::memory_order_acquire);
+    if (s == full || capacity == 0 || n <= 0)
         return;
-    blocks.fetch_add (1, std::memory_order_relaxed);
+    if (s != idle)
+        blocks.fetch_add (1, std::memory_order_relaxed);
     double sum = 0;
     for (int i = 0; i < n; ++i)
         sum += (double) l[i] * l[i] + (double) r[i] * r[i];
-    if (n == 0 || 10 * std::log10 (sum / (2.0 * n) + 1e-20) < kSilentBlockDb)
+    if (10 * std::log10 (sum / (2.0 * n) + 1e-20) < kSilentBlockDb)
         return;   // the song is not playing here: wait for it
-    const int at = count.load (std::memory_order_relaxed);
-    const int k = std::min (n, capacity - at);
-    std::copy_n (l, k, left.data() + at);
-    std::copy_n (r, k, right.data() + at);
-    count.store (at + k, std::memory_order_release);
-    if (at + k >= capacity)
-        state.store (full, std::memory_order_release);
+    // A disarm or a new arm() from the message thread wins over these transitions.
+    if (s == starting && state.compare_exchange_strong (s, armed))
+    {
+        count.store (std::min (preroll.load (std::memory_order_relaxed), heldSamples), std::memory_order_relaxed);
+        s = armed;
+    }
+    const int k = s == armed ? std::min (n, capacity - count.load (std::memory_order_relaxed)) : std::min (n, capacity);
+    const int at = head.load (std::memory_order_relaxed);
+    const int first = std::min (k, capacity - at);
+    std::copy_n (l, first, left.data() + at);
+    std::copy_n (r, first, right.data() + at);
+    std::copy_n (l + first, k - first, left.data());
+    std::copy_n (r + first, k - first, right.data());
+    head.store ((at + k) % capacity, std::memory_order_relaxed);
+    heldSamples = std::min (capacity, heldSamples + k);
+    if (s != armed)
+        return;
+    const int heard = count.load (std::memory_order_relaxed) + k;
+    count.store (heard, std::memory_order_release);
+    if (heard >= capacity)
+        state.compare_exchange_strong (s, full, std::memory_order_release);
 }
 
 Section Capture::take() const
 {
     Section s;
     const int n = count.load (std::memory_order_acquire);
-    s.left.assign (left.begin(), left.begin() + n);
-    s.right.assign (right.begin(), right.begin() + n);
+    const int start = (head.load (std::memory_order_relaxed) - n + capacity) % std::max (1, capacity);
+    const int first = std::min (n, capacity - start);
+    for (auto [from, to] : { std::pair { &left, &s.left }, std::pair { &right, &s.right } })
+    {
+        to->assign (from->begin() + start, from->begin() + start + first);
+        to->insert (to->end(), from->begin(), from->begin() + (n - first));
+    }
     s.sampleRate = rate;
     return s;
 }
@@ -188,7 +215,7 @@ PluginState::Snapshot PluginState::snapshot()
              solveMode == SolveMode::measure || (solveDueMs > 0 && dueMode == SolveMode::measure) };
 }
 
-void PluginState::restoreSnapshot (const Snapshot& saved)
+void PluginState::restoreSnapshot (const Snapshot& saved, bool follow)
 {
     invalidateSolve();
     applying = true;
@@ -207,9 +234,12 @@ void PluginState::restoreSnapshot (const Snapshot& saved)
     presetModified = saved.modified;
     gainManual = saved.gainManual;
     ++outputEpoch;
+    const bool stale = follow && saved.captureId != captureId;
+    if (stale)
+        followSection();
     if (saved.fitting)
         startSolve (SolveMode::fit);
-    else if (saved.matching)
+    else if (saved.matching || stale)
         startSolve();
     else if (analysis && (saved.measuring || ! solved || std::abs (solved->gainDb - plain (params.gain)) > 1e-4))
         startSolve (SolveMode::measure);
@@ -429,6 +459,7 @@ void PluginState::startAnalysis()
     if (phase == 2)
         return;
     capture.arm();
+    relisten = Relisten::none;
     phase = 1;
     armedAtMs = lastOfferedMs = lastHeardMs = nowMs();
     lastOffered = 0;
@@ -443,14 +474,75 @@ std::optional<MasterMeasurement> PluginState::fitMeasurement() const
     return verdict->fit ? verdict->fit : verdict->master;
 }
 
+void PluginState::relistenFor (Relisten reason)
+{
+    invalidateSolve();
+    relisten = reason;
+    loudest = -std::numeric_limits<double>::infinity();
+    if (reason == Relisten::louder)
+        capture.arm (kPrerollSeconds);
+    phase = 1;
+    armedAtMs = lastOfferedMs = lastHeardMs = nowMs();
+    lastOffered = 0;
+    lastHeard = 0;
+    bump();
+}
+
+// Lowering GAIN by what the music exceeds the section stops the limiter crushing it within the
+// meter's 3 s. The new capture then solves it exactly.
+void PluginState::followHeard()
+{
+    const double heard = heardLufs.load();
+    if (! analysis || ! std::isfinite (heard))
+        return;
+    const bool automatic = ! gainManual.load() && current().limitOn;
+    if (phase == 3 && automatic && playing.load() && heard > trustedLufs + kRelistenLu)
+    {
+        remember ("Louder part");
+        relistenFor (Relisten::louder);
+    }
+    if (relisten == Relisten::none)
+        return;
+    loudest = std::max (loudest, heard);
+    // A reopened session waits for music as loud as its analysis, so an intro is not what it solves.
+    if (relisten == Relisten::restore && capture.current() == Capture::idle && playing.load()
+        && heard >= analysis->maxShortTerm - kRelistenLu)
+        capture.arm (kPrerollSeconds);
+    const double excess = loudest - analysis->maxShortTerm;
+    if (automatic && excess > loweredDb + 0.1)
+    {
+        applying = true;
+        setParam ("limit.gain", plain (params.gain) - (excess - loweredDb));
+        applying = false;
+        louderDb = louderDb.load() - (excess - loweredDb);
+        loweredDb = excess;
+    }
+}
+
+void PluginState::followSection()
+{
+    const std::scoped_lock guard (lock);
+    if (analysis && ! locks.glue)
+        glueRef = analysis->glueRef;
+    ++outputEpoch;
+}
+
 void PluginState::startSolve (SolveMode mode)
 {
-    if (! section || ! analysis)
+    if (! analysis)
         return;
     // The dry branch is unity. There is no gain to solve while LIMIT is off.
     // Re-check ownership here as well as when a delayed or queued job lands.
     if (gainManual.load() || (mode == SolveMode::match && ! current().limitOn))
         mode = SolveMode::measure;
+    // Without the analysed audio (a reopened session), or while it listens again, the next capture
+    // solves instead. A measurement has nothing to change meanwhile.
+    if (! section || relisten != Relisten::none)
+    {
+        if (relisten == Relisten::none && phase != 1 && mode != SolveMode::measure && current().limitOn)
+            relistenFor (Relisten::restore);
+        return;
+    }
     // Only the latest request can land. An older worker finishing starts the queued request.
     solveMode = mode;
     const auto generation = ++solveGeneration;
@@ -537,6 +629,7 @@ void PluginState::tick()
     }
     if (work && solveMode)
         bump();
+    followHeard();
 
     // ANALYZE: listening until the capture is full, then the analysis on a worker.
     if (phase == 1)
@@ -572,20 +665,31 @@ void PluginState::tick()
     if (analysisJob.valid() && analysisJob.wait_for (std::chrono::seconds (0)) == std::future_status::ready)
     {
         auto job = analysisJob.get();
-        remember ("Analysis");
+        // Listening again is part of the step that started it (Louder part, or the goal or edit).
+        const auto reason = std::exchange (relisten, Relisten::none);
+        if (reason == Relisten::none)
+            remember ("Analysis");
         ++captureId;
+        trustedLufs = job.analysis.maxShortTerm;
+        loweredDb = 0;
+        std::string id;
         {
             const std::scoped_lock guard (lock);
             analysis = job.analysis;
             smart = job.smart;
-        }
-        std::string id;
-        {
-            const std::scoped_lock guard (lock);
+            if (reason != Relisten::none)
+                verdict.reset();   // its frozen fit was measured on the previous section
             id = presetId;
         }
+        // The producer's own settings stay when the music changed under them: only the gain follows.
         const auto* preset = findPreset (id);
-        loadPreset (preset != nullptr ? *preset : library().presets.front(), "analysis");   // starts the solve
+        if (reason != Relisten::none && presetModified.load())
+        {
+            followSection();
+            startSolve();
+        }
+        else
+            loadPreset (preset != nullptr ? *preset : library().presets.front(), "analysis");   // starts the solve
         resetMeters = true;   // the master's readings start with the master
         bump();
     }
@@ -612,7 +716,10 @@ void PluginState::tick()
                     setParam (id, value);
             }
             if (solveMode != SolveMode::measure && ! gainManual.load() && current().limitOn)
+            {
                 setParam ("limit.gain", job.solution.gainDb);
+                loweredDb = 0;
+            }
             applying = false;
             if (fitting)
                 recordFit (before, {}, true);
@@ -656,7 +763,7 @@ std::optional<std::string> PluginState::apply (const Command& command)
     // A move from the page re-solves the loudness a moment after it settles (level-matched edits).
     const auto scheduleSolve = [this] (const std::string& id)
     {
-        if (section && id != "bypass")
+        if (analysis && id != "bypass")
         {
             dueMode = gainManual.load() || ! current().limitOn ? SolveMode::measure : SolveMode::match;
             solveDueMs = nowMs() + kResolveDelayMs;
@@ -723,7 +830,13 @@ std::optional<std::string> PluginState::apply (const Command& command)
     {
         capture.disarm();
         if (phase == 1)
+        {
+            // Cancelling a louder part's capture accepts what was heard: only louder music listens again.
+            if (relisten == Relisten::louder)
+                trustedLufs = std::max (trustedLufs, loudest);
+            relisten = Relisten::none;
             phase = analysis ? 3 : 0;
+        }
         bump();
     }
     else if (const auto* load = std::get_if<cmd::PresetLoad> (&command))
@@ -755,7 +868,7 @@ std::optional<std::string> PluginState::apply (const Command& command)
             slots[slotB ? 1 : 0] = snapshot();
             const auto& there = slots[sel->b ? 1 : 0];
             if (there.params.isValid())
-                restoreSnapshot (there);
+                restoreSnapshot (there, true);
             slotB = sel->b;
             ++outputEpoch;
             bump();
@@ -849,6 +962,8 @@ View PluginState::view() const
     }
     v.smart = smart;
     v.phase = phase;
+    if (relisten != Relisten::none)
+        v.relisten = relisten == Relisten::louder ? "louder" : "restore";
     // A solve after an edit runs quietly beside the result; the one that tailors a goal is TAILORING.
     v.matching = phase == 3 && section && (solveMode || solveDueMs > 0 || ! gestures.empty() || hostEdit.load());
     if (phase == 3 && ! v.matching)
@@ -1048,6 +1163,9 @@ bool PluginState::restore (const void* data, int size)
             }
         }
     }
+    relisten = Relisten::none;
+    trustedLufs = analysis ? analysis->maxShortTerm : -std::numeric_limits<double>::infinity();
+    loweredDb = 0;
     phase = analysis ? 3 : 0;
     bump();
     return true;

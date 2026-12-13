@@ -9,15 +9,17 @@ juce::AudioProcessorEditor* MasteristaProcessor::createEditor() { return nullptr
 int runMasterCli (int argc, char** argv);
 int runToneCli (int argc, char** argv);
 int runMeasureCli (int argc, char** argv);
+int runRelistenCli (int argc, char** argv);
 
 int main (int argc, char** argv)
 {
     const std::string mode = argc > 1 ? argv[1] : "";
-    if (mode == "--master" || mode == "--tone" || mode == "--measure")
+    if (mode == "--master" || mode == "--tone" || mode == "--measure" || mode == "--relisten")
     {
         juce::MessageManager::getInstance();
         const int code = mode == "--master" ? runMasterCli (argc, argv)
-                       : mode == "--tone" ? runToneCli (argc, argv) : runMeasureCli (argc, argv);
+                       : mode == "--tone" ? runToneCli (argc, argv)
+                       : mode == "--relisten" ? runRelistenCli (argc, argv) : runMeasureCli (argc, argv);
         juce::MessageManager::deleteInstance();
         juce::DeletedAtShutdown::deleteAll();
         return code;

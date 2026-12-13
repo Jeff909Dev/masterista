@@ -138,8 +138,9 @@ void MasteristaProcessor::processChunk (float* l, float* r, int n)
 {
     auto& st = pluginState;
 
-    // What came in: meters, capture, rings.
+    // What came in: meters, capture, rings. An offline render keeps the settings it starts with.
     inputMeter.add (l, r, n);
+    st.heardLufs.store (isNonRealtime() ? std::numeric_limits<double>::quiet_NaN() : inputMeter.shortTerm(), std::memory_order_relaxed);
     st.capture.push (l, r, n);
     float inPeakL = 0, inPeakR = 0;
     for (int i = 0; i < n; ++i)

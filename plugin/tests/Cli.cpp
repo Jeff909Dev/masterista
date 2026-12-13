@@ -8,6 +8,7 @@
 #include "../src/analysis/Assistant.h"
 #include "../src/analysis/Reference.h"
 #include "../src/domain/PluginState.h"
+#include "../src/plugin/PluginProcessor.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -553,5 +554,103 @@ int runMeasureCli (int argc, char** argv)
         chain.prepare (hz, 512);
         std::cout << hz << '\t' << chain.latency() << '\t' << lab::ceilingMargin (hz, ratio) << '\n';
     }
+    return 0;
+}
+
+// MasteristaTests --relisten <song> <seconds> [preset]
+// The song through the real processor, its transport running: ANALYZE is pressed at <seconds> (an
+// intro or a break, say) and the song plays on to its end. Prints when the phase, the reason for
+// listening again or GAIN change, and how loud the master reads after the last change. Jobs land at
+// the next tick, as if the worker took no song time. Writes nothing.
+
+int runRelistenCli (int argc, char** argv);
+int runRelistenCli (int argc, char** argv)
+{
+    if (argc < 4)
+    {
+        std::cerr << "usage: MasteristaTests --relisten <song> <seconds> [preset]\n";
+        return 2;
+    }
+    const auto song = readSong (juce::File { juce::String (argv[2]) });
+    if (! song)
+    {
+        std::cerr << "cannot read " << argv[2] << "\n";
+        return 1;
+    }
+    struct Running final : juce::AudioPlayHead
+    {
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo info;
+            info.setIsPlaying (true);
+            return info;
+        }
+    } host;
+    constexpr int block = 512;
+    const double rate = song->rate;
+    const int n = song->audio.getNumSamples();
+    const int pressAt = (int) (std::atof (argv[3]) * rate);
+    MasteristaProcessor p;
+    p.setPlayHead (&host);
+    p.setPlayConfigDetails (2, 2, rate, block);
+    p.prepareToPlay (rate, block);
+    auto& state = p.state();
+    state.apply (cmd::PresetLoad { argc > 4 ? argv[4] : kDefaultPreset });
+
+    std::cout << std::fixed << std::setprecision (1) << "input short-term, LUFS:";
+    {
+        LoudnessMeter in;
+        in.prepare (rate);
+        for (int i = 0; i < n; i += block)
+        {
+            in.add (song->audio.getReadPointer (0, i), song->audio.getReadPointer (1, i), std::min (block, n - i));
+            if ((i / block) % (int) (8 * rate / block) == 0 && i > 0)
+                std::cout << " " << (int) (i / rate) << "s " << in.shortTerm();
+        }
+    }
+    std::cout << "\n";
+
+    LoudnessMeter out, settled;
+    out.prepare (rate);
+    settled.prepare (rate);
+    juce::AudioBuffer<float> buffer (2, block);
+    juce::MidiBuffer midi;
+    std::string last;
+    double settledAt = 0;
+    const int tickEvery = std::max (1, (int) std::lround (0.05 * rate / block));
+    for (int i = 0, b = 0; i < n; i += block, ++b)
+    {
+        const int k = std::min (block, n - i);
+        buffer.clear();
+        for (int c = 0; c < 2; ++c)
+            buffer.copyFrom (c, 0, song->audio, c, i, k);
+        if (i <= pressAt && pressAt < i + block)
+            state.apply (cmd::AnalysisStart {});
+        p.processBlock (buffer, midi);
+        if (i >= pressAt)
+        {
+            out.add (buffer.getReadPointer (0), buffer.getReadPointer (1), k);
+            settled.add (buffer.getReadPointer (0), buffer.getReadPointer (1), k);
+        }
+        if (b % tickEvery != 0)
+            continue;
+        state.finishJobs();
+        const auto v = state.view();
+        const auto gain = state.apvts.getRawParameterValue ("limit.gain")->load();
+        const auto why = bridge::toVar (v)["analysis"]["relisten"].toString().toStdString();
+        std::ostringstream now;
+        now << std::fixed << std::setprecision (2) << "phase " << v.phase << (why.empty() ? "" : " " + why) << ", GAIN " << gain << " dB";
+        if (now.str() != last)
+        {
+            std::cout << std::setprecision (1) << i / rate << " s: " << now.str() << ", heard " << p.takeMeters().input.shortTerm
+                      << " LUFS-S" << (v.result ? ", capture " + fixed (v.result->input.maxShortTerm) + " LUFS-S" : "") << "\n";
+            last = now.str();
+            settled.reset();
+            settledAt = i / rate;
+        }
+    }
+    std::cout << std::setprecision (1) << "master after ANALYZE: " << out.maxShortTerm() << " LUFS-S max, " << out.integrated() << " LUFS integrated\n"
+              << "master after the last change (" << settledAt << " s): " << settled.maxShortTerm() << " LUFS-S max, " << settled.integrated()
+              << " LUFS integrated\n";
     return 0;
 }

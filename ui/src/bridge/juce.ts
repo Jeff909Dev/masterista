@@ -73,6 +73,7 @@ export const EVENT_GUARDS: { [E in EngineEventName]: (p: unknown) => p is Engine
     typeof p.analysis.phase === "string" && isNumber(p.analysis.progress) && isVerdict(p.analysis.verdict) &&
     (p.analysis.stage === null || p.analysis.stage === "eq" || p.analysis.stage === "dynamics" || p.analysis.stage === "loudness") &&
     (p.analysis.remainingSeconds === null || isNumber(p.analysis.remainingSeconds)) &&
+    (p.analysis.relisten === null || p.analysis.relisten === "louder" || p.analysis.relisten === "restore") &&
     isRecord(p.target) &&
     isNumbers(p.target.tone, 31) &&
     isRecord(p.locks) && isFit(p.lastFit) &&

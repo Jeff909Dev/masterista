@@ -105,6 +105,9 @@ export const REFERENCE_ID = "reference";
 // The engine's state, sent whole on ui.ready and whenever it changes (at most 30 Hz).
 
 export type AnalysisPhase = "idle" | "listening" | "solving" | "ready";
+/** Why it listens without ANALYZE: music louder than the capture (AUTO's gain is lowered meanwhile),
+ *  or a reopened session, whose audio is not saved, that needs the song before it can solve. */
+export type Relisten = "louder" | "restore";
 
 export type AnalysisResult = {
   /** The section as it came in. */
@@ -160,6 +163,7 @@ export type Analysis = {
   waiting: string | null;
   /** The loudness is being solved again after an edit (quietly, beside the result). */
   matching: boolean;
+  relisten: Relisten | null;
   result: AnalysisResult | null;
 };
 

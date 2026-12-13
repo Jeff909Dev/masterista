@@ -1053,3 +1053,260 @@ TEST ("peak hold: a chain change drops a previous over even when stopped, retain
     p.state().apply (cmd::PresetLoad { kDefaultPreset });
     CHECK (p.takeMeters().output.truePeak < -95);
 }
+
+namespace
+{
+    /** A host whose transport runs: AUTO follows the song only while it plays. */
+    struct RunningHost final : juce::AudioPlayHead
+    {
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo info;
+            info.setIsPlaying (true);
+            return info;
+        }
+    };
+
+    /** The test song at 48 kHz, played on without restarting, as a DAW plays it. `gainDb` is its fader. */
+    struct Playback
+    {
+        MasteristaProcessor& p;
+        RunningHost host;
+        Demo demo;
+
+        explicit Playback (MasteristaProcessor& processor) : p (processor)
+        {
+            p.setPlayHead (&host);
+            p.setPlayConfigDetails (2, 2, 48000, 512);
+            p.prepareToPlay (48000, 512);
+            demo.prepare (48000);
+        }
+        ~Playback() { p.setPlayHead (nullptr); }
+
+        void play (double seconds, double gainDb = 0)
+        {
+            juce::AudioBuffer<float> buffer (2, 512);
+            juce::MidiBuffer midi;
+            for (int i = 0; i < (int) (seconds * 48000 / 512); ++i)
+            {
+                demo.render (buffer.getWritePointer (0), buffer.getWritePointer (1), 512, true);
+                buffer.applyGain ((float) fromDb (gainDb));
+                p.processBlock (buffer, midi);
+                if (i % 4 == 0)
+                    p.state().tick();   // the state's 20 Hz timer
+            }
+        }
+
+        void settle()
+        {
+            for (int i = 0; i < 3; ++i)
+                p.state().finishJobs();
+        }
+
+        /** ANALYZE on the song at `gainDb`. */
+        void analyse (double gainDb = 0)
+        {
+            CHECK (! p.state().apply (cmd::AnalysisStart {}));
+            play (kAnalysisSeconds + 1, gainDb);
+            settle();
+            CHECK (p.state().view().phase == 3);
+        }
+
+        juce::var relisten() { return bridge::toVar (p.state().view())["analysis"]["relisten"]; }
+        double gain() { return param (p, "limit.gain"); }
+        double captured() { return p.state().view().result->input.maxShortTerm; }
+
+        /** The capture's master against its goal, as the page reads them. */
+        void checkGoalReached()
+        {
+            const auto v = p.state().view();
+            CHECK (v.phase == 3 && v.result && v.verdict);
+            if (v.result && v.verdict)
+            {
+                NEAR (v.result->masterMaxShortTerm, v.verdict->master.target, 0.1);
+                CHECK (v.result->reached);
+            }
+        }
+    };
+}
+
+TEST ("relisten: AUTO gain follows a part louder than the capture, as one undoable step")
+{
+    MasteristaProcessor p;
+    Playback song (p);
+    song.analyse();
+    const double before = song.gain(), captured = song.captured();
+    song.play (5);
+    CHECK (song.relisten().isVoid());
+
+    // The fader 8 dB up: GAIN comes down within the meter's 3 s, while a new capture fills.
+    song.play (4, 8);
+    CHECK (p.state().view().phase == 1);
+    CHECK (song.relisten().toString() == "louder");
+    NEAR (song.gain(), before - 8, 0.25);
+
+    song.play (kAnalysisSeconds, 8);
+    song.settle();
+    CHECK (song.relisten().isVoid());
+    NEAR (song.captured(), captured + 8, 0.1);
+    NEAR (song.gain(), before - 8, 0.1);
+    song.checkGoalReached();
+    const double followed = song.gain();
+
+    // The new capture covers what plays now: it does not listen again.
+    song.play (8, 8);
+    CHECK (p.state().view().phase == 3 && song.relisten().isVoid());
+    NEAR (song.gain(), followed, 1e-4);
+
+    CHECK (p.state().view().undoLabel == "Louder part");
+    p.state().apply (cmd::HistoryUndo {});
+    p.state().finishJobs();
+    NEAR (song.gain(), before, 1e-4);
+    p.state().apply (cmd::HistoryRedo {});
+    p.state().finishJobs();
+    NEAR (song.gain(), followed, 1e-4);
+}
+
+TEST ("relisten: after the producer's edits, a louder part moves only the gain")
+{
+    MasteristaProcessor p;
+    Playback song (p);
+    song.analyse();
+    const double before = song.gain();
+    CHECK (! p.state().apply (cmd::ParamSet { "eq.3.gain", 1.5 }));
+    CHECK (! p.state().apply (cmd::ParamSet { "glue.amount", 0.6 }));
+    juce::Thread::sleep (400);   // the edit's solve waits for it to settle
+    song.settle();
+    const double edited = song.gain();
+    song.play (4, 8);
+    CHECK (song.relisten().toString() == "louder");
+    song.play (kAnalysisSeconds, 8);
+    song.settle();
+    CHECK (p.state().view().presetModified);
+    NEAR (param (p, "eq.3.gain"), 1.5, 1e-4);
+    NEAR (param (p, "glue.amount"), 0.6, 1e-4);
+    NEAR (song.gain(), edited - 8, 0.15);
+    CHECK (std::abs (edited - before) > 0.05);
+    song.checkGoalReached();
+}
+
+TEST ("relisten: a part under 1 LU louder, MANUAL gain and LIMIT off keep the gain")
+{
+    {
+        MasteristaProcessor p;
+        Playback song (p);
+        song.analyse();
+        const double before = song.gain();
+        song.play (16, 0.5);
+        song.settle();
+        CHECK (p.state().view().phase == 3 && song.relisten().isVoid());
+        NEAR (song.gain(), before, 1e-4);
+    }
+    {
+        MasteristaProcessor p;
+        Playback song (p);
+        song.analyse();
+        CHECK (! p.state().apply (cmd::ParamSet { "limit.gain", 14 }));
+        song.play (16, 8);
+        song.settle();
+        CHECK (p.state().view().phase == 3 && song.relisten().isVoid());
+        CHECK (p.state().view().gainManual);
+        NEAR (song.gain(), 14, 1e-4);
+    }
+    {
+        MasteristaProcessor p;
+        Playback song (p);
+        song.analyse();
+        const double before = song.gain();
+        CHECK (! p.state().apply (cmd::ParamSet { "limit.on", 0 }));
+        song.play (16, 8);
+        song.settle();
+        CHECK (p.state().view().phase == 3 && song.relisten().isVoid());
+        NEAR (song.gain(), before, 1e-4);
+    }
+}
+
+TEST ("relisten: a reopened session that plays 10 dB louder solves the gain again")
+{
+    MasteristaProcessor a, fresh;
+    juce::MemoryBlock saved;
+    double quiet = 0, captured = 0, expected = 0;
+    {
+        Playback song (a);
+        song.analyse (-10);
+        quiet = song.gain();
+        captured = song.captured();
+        a.getStateInformation (saved);
+    }
+    {
+        Playback song (fresh);
+        song.analyse();
+        expected = song.gain();
+    }
+
+    MasteristaProcessor b;
+    Playback song (b);
+    b.setStateInformation (saved.getData(), (int) saved.getSize());
+    NEAR (song.gain(), quiet, 1e-4);
+    song.play (4);
+    CHECK (song.relisten().toString() == "louder");
+    NEAR (song.gain(), quiet - 10, 0.25);
+    song.play (kAnalysisSeconds);
+    song.settle();
+    NEAR (song.captured(), captured + 10, 0.1);
+    // Where a fresh ANALYZE at this level lands.
+    NEAR (song.gain(), expected, 0.1);
+    song.checkGoalReached();
+}
+
+TEST ("relisten: a goal chosen in a reopened session is fitted on the song it plays next")
+{
+    constexpr const char* goal = "streaming/balanced";
+    MasteristaProcessor a, fresh;
+    juce::MemoryBlock saved;
+    double expected = 0;
+    {
+        Playback song (a);
+        song.analyse();
+        a.getStateInformation (saved);
+    }
+    {
+        // The reference: a fresh instance that analyses with this goal.
+        Playback song (fresh);
+        CHECK (! fresh.state().apply (cmd::PresetLoad { goal }));
+        song.analyse();
+        expected = song.gain();
+    }
+
+    MasteristaProcessor b;
+    Playback song (b);
+    b.setStateInformation (saved.getData(), (int) saved.getSize());
+    CHECK (! b.state().apply (cmd::PresetLoad { goal }));
+    // No audio came back with the session: it waits for the song before it solves.
+    CHECK (b.state().view().phase == 1);
+    CHECK (song.relisten().toString() == "restore");
+    song.play (kAnalysisSeconds + 4);
+    song.settle();
+    CHECK (song.relisten().isVoid());
+    NEAR (song.gain(), expected, 0.1);
+    song.checkGoalReached();
+    CHECK (b.state().view().undoLabel.starts_with ("Goal: Streaming"));
+}
+
+TEST ("relisten: the other A/B slot's AUTO gain follows the louder capture too")
+{
+    MasteristaProcessor p;
+    Playback song (p);
+    song.analyse();
+    const double before = song.gain();
+    p.state().apply (cmd::SlotCopy {});
+    song.play (5);
+    song.play (kAnalysisSeconds + 4, 8);
+    song.settle();
+    const double followed = song.gain();
+    NEAR (followed, before - 8, 0.1);
+    p.state().apply (cmd::SlotSelect { true });
+    song.settle();
+    NEAR (song.gain(), followed, 0.1);
+    song.checkGoalReached();
+}

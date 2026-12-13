@@ -27,7 +27,9 @@ the whole chain for the goal you pick:
 - **STEREO**: width in four bands, with the lows folded to mono when the goal asks for it.
 - **LIMIT** has a true-peak limiter with lookahead and an oversampled DRIVE. In **AUTO**, Masterista
   adjusts GAIN so the loudest 3 seconds of the capture match the goal. If it falls short, it tests
-  quieter goals on that audio before suggesting one.
+  quieter goals on that audio before suggesting one. When the song plays more than 1 LU louder than
+  the capture, AUTO lowers GAIN at once and listens to that part again. A reopened session keeps no
+  audio, so a new goal or edit waits until it hears the loudest part.
 
 Moving GAIN selects **MANUAL**. Your gain stays put through other edits and switching LIMIT off and
 on. **VS GOAL** shows the measured difference on the same 12 seconds. Select **AUTO** to match just
