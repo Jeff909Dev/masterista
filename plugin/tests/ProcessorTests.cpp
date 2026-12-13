@@ -7,6 +7,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <cstdlib>
+#include <memory>
 #include <numeric>
 
 using namespace mst;
@@ -1229,25 +1230,26 @@ TEST ("relisten: a part under 1 LU louder, MANUAL gain and LIMIT off keep the ga
 
 TEST ("relisten: a reopened session that plays 10 dB louder solves the gain again")
 {
-    MasteristaProcessor a, fresh;
+    // Three processors do not fit in the 1 MB stack Windows gives the main thread: keep them on the heap.
+    const auto a = std::make_unique<MasteristaProcessor>(), fresh = std::make_unique<MasteristaProcessor>();
     juce::MemoryBlock saved;
     double quiet = 0, captured = 0, expected = 0;
     {
-        Playback song (a);
+        Playback song (*a);
         song.analyse (-10);
         quiet = song.gain();
         captured = song.captured();
-        a.getStateInformation (saved);
+        a->getStateInformation (saved);
     }
     {
-        Playback song (fresh);
+        Playback song (*fresh);
         song.analyse();
         expected = song.gain();
     }
 
-    MasteristaProcessor b;
-    Playback song (b);
-    b.setStateInformation (saved.getData(), (int) saved.getSize());
+    const auto b = std::make_unique<MasteristaProcessor>();
+    Playback song (*b);
+    b->setStateInformation (saved.getData(), (int) saved.getSize());
     NEAR (song.gain(), quiet, 1e-4);
     song.play (4);
     CHECK (song.relisten().toString() == "louder");
@@ -1263,35 +1265,35 @@ TEST ("relisten: a reopened session that plays 10 dB louder solves the gain agai
 TEST ("relisten: a goal chosen in a reopened session is fitted on the song it plays next")
 {
     constexpr const char* goal = "streaming/balanced";
-    MasteristaProcessor a, fresh;
+    const auto a = std::make_unique<MasteristaProcessor>(), fresh = std::make_unique<MasteristaProcessor>();
     juce::MemoryBlock saved;
     double expected = 0;
     {
-        Playback song (a);
+        Playback song (*a);
         song.analyse();
-        a.getStateInformation (saved);
+        a->getStateInformation (saved);
     }
     {
         // The reference: a fresh instance that analyses with this goal.
-        Playback song (fresh);
-        CHECK (! fresh.state().apply (cmd::PresetLoad { goal }));
+        Playback song (*fresh);
+        CHECK (! fresh->state().apply (cmd::PresetLoad { goal }));
         song.analyse();
         expected = song.gain();
     }
 
-    MasteristaProcessor b;
-    Playback song (b);
-    b.setStateInformation (saved.getData(), (int) saved.getSize());
-    CHECK (! b.state().apply (cmd::PresetLoad { goal }));
+    const auto b = std::make_unique<MasteristaProcessor>();
+    Playback song (*b);
+    b->setStateInformation (saved.getData(), (int) saved.getSize());
+    CHECK (! b->state().apply (cmd::PresetLoad { goal }));
     // No audio came back with the session: it waits for the song before it solves.
-    CHECK (b.state().view().phase == 1);
+    CHECK (b->state().view().phase == 1);
     CHECK (song.relisten().toString() == "restore");
     song.play (kAnalysisSeconds + 4);
     song.settle();
     CHECK (song.relisten().isVoid());
     NEAR (song.gain(), expected, 0.1);
     song.checkGoalReached();
-    CHECK (b.state().view().undoLabel.starts_with ("Goal: Streaming"));
+    CHECK (b->state().view().undoLabel.starts_with ("Goal: Streaming"));
 }
 
 TEST ("relisten: the other A/B slot's AUTO gain follows the louder capture too")
