@@ -1,4 +1,5 @@
-import { BAND_TYPES, EQ_BANDS, type BandType } from "@shared/contract";
+import { BAND_TYPES, EQ_BANDS, type BandType, type WarmthBell } from "@shared/contract";
+import { freq as freqText, signed } from "./format";
 
 export const TYPE_LABEL: Record<BandType, string> = { lowCut: "LOW CUT", lowShelf: "LOW SHELF", bell: "BELL", highShelf: "HIGH SHELF" };
 
@@ -64,16 +65,58 @@ export function bandsOf(params: Record<string, number>): Band[] {
   });
 }
 
-/** The whole EQ's response in dB at `freq`, as the engine plays it. */
-export function eqResponseDb(bands: readonly Band[], mix: number, enabled: boolean, freq: number, rate = 48000): number {
-  if (!enabled) return 0;
-  let db = 0;
-  bands.forEach((b, i) => {
+/**
+ * The EQ stage as the engine plays it: WARMTH's two bells, then the seven bands. `warmth` holds the bells
+ * at the knob's amount. EQ off bypasses both; AMOUNT scales the bands' bells and shelves, never WARMTH.
+ */
+export type Eq = { on: boolean; mix: number; bands: Band[]; warmth: WarmthBell[] };
+
+/** WARMTH's fitted bells (their gain at 100%) at the knob's amount, 0..1. */
+export function warmthAt(bells: readonly WarmthBell[], amount: number): WarmthBell[] {
+  const k = Math.min(1, Math.max(0, amount));
+  return bells.map((b) => ({ ...b, gain: b.gain * k }));
+}
+
+/** The EQ stage from the engine's parameters and the assistant's WARMTH bells. */
+export function eqOf(params: Record<string, number>, warmthBells: readonly WarmthBell[]): Eq {
+  return {
+    on: (params["eq.on"] ?? 1) >= 0.5,
+    mix: params["eq.mix"] ?? 1,
+    bands: bandsOf(params),
+    warmth: warmthAt(warmthBells, params["eq.warmth"] ?? 0),
+  };
+}
+
+/** A bell the fit left flat, or a knob at 0, plays nothing: the engine rounds fitted gains to 0.1 dB. */
+const audible = (b: WarmthBell) => Math.abs(b.gain) >= 0.05;
+
+/** WARMTH's bells alone, in dB at `freq`: the dashed curve. */
+export function warmthResponseDb(eq: Eq, freq: number, rate = 48000): number {
+  if (!eq.on) return 0;
+  return eq.warmth.reduce((db, b) => db + bandResponseDb("bell", b.freq, b.gain, b.q, freq, rate), 0);
+}
+
+/** The whole EQ stage's response in dB at `freq`, as the engine plays it. */
+export function eqResponseDb(eq: Eq, freq: number, rate = 48000): number {
+  if (!eq.on) return 0;
+  let db = warmthResponseDb(eq, freq, rate);
+  eq.bands.forEach((b, i) => {
     const type = BAND_TYPES[i] ?? "bell";
     if (!b.on) return;
-    db += bandResponseDb(type, b.freq, type === "lowCut" ? 0 : b.gain * mix, b.q, freq, rate);
+    db += bandResponseDb(type, b.freq, type === "lowCut" ? 0 : b.gain * eq.mix, b.q, freq, rate);
   });
   return db;
+}
+
+/** Whether WARMTH changes the sound now: the EQ is on and a bell has gain at the knob's amount. */
+export const warmthSounds = (eq: Eq) => eq.on && eq.warmth.some(audible);
+
+/** Whether the fit found anything for WARMTH to do: false before ANALYZE and for a song that needs neither bell. */
+export const warmthFitted = (bells: readonly WarmthBell[]) => bells.some(audible);
+
+/** One line per bell the fit moved, at the knob's amount: "−1.6 dB 4.6k", "+1.3 dB 430". */
+export function warmthLines(bells: readonly WarmthBell[], amount: number): string[] {
+  return warmthAt(bells.filter(audible), amount).map((b) => `${signed(b.gain)} dB ${freqText(b.freq)}`);
 }
 
 // Frequency axis: 20 Hz .. 20 kHz, logarithmic.

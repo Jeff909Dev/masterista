@@ -10,7 +10,7 @@ macOS, VST3 for Windows, plus a Standalone app.
 [Download Masterista](https://github.com/Jeff909Dev/masterista/releases/latest) · macOS (Apple silicon and Intel) · Windows (64-bit)
 
 <p align="center">
-  <img src="docs/images/master.png" width="600" alt="Masterista after ANALYZE: the path GOAL, ANALYZE, LISTEN, REFINE with LISTEN current, the verdict MASTER READY · Matches House – Balanced, LAST FIT with what each stage changed, the loudness dial at -7.7 LUFS, the five chain tiles and the EQ's seven numbered nodes over the spectrum of the mix, the master and the goal's tonal range">
+  <img src="docs/images/master.png" width="600" alt="Masterista after ANALYZE: the path GOAL, ANALYZE, LISTEN, REFINE with LISTEN current, the verdict MASTER READY · Matches House – Balanced, LAST FIT with what each stage changed, the loudness dial at -9.7 LUFS against a -9 goal, the five chain tiles and the EQ's seven numbered nodes over the spectrum of the mix, the master and the goal's tonal range, with the AMOUNT and WARMTH knobs">
 </p>
 
 ## What it does
@@ -21,7 +21,9 @@ per band, loudness, peaks and dynamics. It ranks the ten goals that suit the son
 the whole chain for the goal you pick:
 
 - **EQ**: seven parametric bands, fitted to the goal's tonal balance. Drag them over the live spectrum
-  and the goal's range, nudge them with the arrow keys, set Q with the wheel.
+  and the goal's range, nudge them with the arrow keys, set Q with the wheel. **WARMTH**, at 0 % until
+  you turn it up, plays two bells ahead of them that soften the 4–5 kHz edge and lift the 350–430 Hz
+  body by what the assistant measured on the song's master.
 - **PUNCH**: more or less attack on the transients.
 - **GLUE**: bus compression in three characters: LIGHT, DYNAMIC and TIGHT.
 - **STEREO**: width in four bands, with the lows folded to mono when the goal asks for it.
@@ -103,7 +105,7 @@ gh attestation verify Masterista-<version>-macOS.pkg -R Jeff909Dev/masterista
    **UNDO** takes back a change. Use slots A and B to keep two versions.
 
 <p align="center">
-  <img src="docs/images/limit.png" width="600" alt="The LIMIT stage: the loudness goal scale from -14 to -6 LUFS with -7 selected, the CEILING, DRIVE and GAIN knobs, the AUTO and MANUAL gain switch, TRUE PEAK, the readings OUT MAX, OUT PEAK, PEAK ROOM and GOAL REACHED, and the limiter's gain reduction over time">
+  <img src="docs/images/limit.png" width="600" alt="The LIMIT stage: the loudness goal scale from -14 to -6 LUFS with -9 selected, the CEILING, DRIVE and GAIN knobs, the AUTO and MANUAL gain switch, TRUE PEAK, the readings OUT MAX, OUT PEAK, PEAK ROOM and GOAL REACHED, and the limiter's gain reduction over time">
 </p>
 
 ## How it works

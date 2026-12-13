@@ -34,6 +34,9 @@ export const BAND_TYPES = ["lowCut", "lowShelf", "bell", "bell", "bell", "bell",
 export type BandType = (typeof BAND_TYPES)[number];
 export const BAND_DEFAULT_FREQ = [20, 100, 250, 800, 2500, 5000, 10000] as const;
 
+/** One of WARMTH's bells at full amount: the edge cut near 4.6 kHz, then the body lift near 350-430 Hz. */
+export type WarmthBell = { freq: number; gain: number; q: number };
+
 export const STEREO_BANDS = ["LOW", "LOW MID", "HIGH MID", "HIGH"] as const;
 export const STEREO_SPLITS = [150, 600, 3000] as const;
 /** At or below this a stereo band is MONO. */
@@ -89,6 +92,8 @@ export const PARAMS: readonly ParamSpec[] = [
   { id: "limit.ceiling", name: "Ceiling", kind: "float", min: -3, max: 0, default: -1, step: 0.1 },
   { id: "limit.tp", name: "True Peak", kind: "bool", min: 0, max: 1, default: 1, step: 1 },
   { id: "limit.target", name: "Loudness", kind: "choice", min: 0, max: LOUDNESS_TARGETS.length - 1, default: 3, step: 1, choices: LOUDNESS_TARGETS.map(String) },
+  // WARMTH scales the two bells the assistant fits before the EQ (EngineState.warmthBells). 0 is flat.
+  { id: "eq.warmth", name: "Warmth", kind: "float", min: 0, max: 1, default: 0, step: 0 },
 ];
 
 export type ParamId = string;
@@ -200,6 +205,9 @@ export type EngineState = {
   lastFit: LastFit | null;
   /** Assistant-armed 4.2 kHz bell. EQ, AMOUNT and LIMIT determine whether it sounds. */
   presenceArmed: boolean;
+  /** The two bells the assistant fitted for WARMTH, before the EQ: what params["eq.warmth"] = 1 plays.
+   *  Gain 0 until a fit finds an edge to soften or a body to lift; the knob scales their gain. */
+  warmthBells: WarmthBell[];
   /** GAIN belongs to the producer until AUTO or a new fit/goal. */
   gainManual: boolean;
   /** The current goal's tonal target, dB per third (normalised), and its tolerance either side. */

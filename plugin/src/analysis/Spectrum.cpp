@@ -31,61 +31,86 @@ namespace
     }
 
     double db (double power) { return 10 * std::log10 (power + 1e-30); }
+
+    /** Welch's power spectrum of a section's mid and side: Hann windows, half overlap, an FFT size that
+        resolves 3 Hz or better. Summed as they come; band() scales a band's sum to a power. */
+    struct Welch
+    {
+        std::vector<double> powM, powS;
+        double binHz = 0, scale = 1;   // frames * the window's power gain
+
+        explicit Welch (const float* left, const float* right, int n, double sampleRate)
+        {
+            int order = 12;
+            while (sampleRate / (1 << order) > 3.0 && order < 16)
+                ++order;
+            const int size = 1 << order;
+            if (n < size)
+                return;
+
+            juce::dsp::FFT fft (order);
+            const auto w = hann (size);
+            const double norm = windowPower (w) * size / 2;   // a full-scale sine reads about 0 dB
+            std::vector<float> bufM ((size_t) size * 2), bufS ((size_t) size * 2);
+            powM.assign ((size_t) size / 2 + 1, 0);
+            powS.assign ((size_t) size / 2 + 1, 0);
+            int frames = 0;
+            for (int start = 0; start + size <= n; start += size / 2, ++frames)
+            {
+                for (int i = 0; i < size; ++i)
+                {
+                    const float l = left[start + i], r = right[start + i];
+                    bufM[(size_t) i] = 0.5f * (l + r) * w[(size_t) i];
+                    bufS[(size_t) i] = 0.5f * (l - r) * w[(size_t) i];
+                }
+                std::fill (bufM.begin() + size, bufM.end(), 0.0f);
+                std::fill (bufS.begin() + size, bufS.end(), 0.0f);
+                fft.performFrequencyOnlyForwardTransform (bufM.data(), true);
+                fft.performFrequencyOnlyForwardTransform (bufS.data(), true);
+                for (size_t k = 0; k < powM.size(); ++k)
+                {
+                    powM[k] += (double) bufM[k] * bufM[k];
+                    powS[k] += (double) bufS[k] * bufS[k];
+                }
+            }
+            binHz = sampleRate / size;
+            scale = frames * norm;
+        }
+
+        bool valid() const noexcept { return ! powM.empty(); }
+
+        /** The mid and side power from lo to hi Hz. */
+        std::pair<double, double> band (double lo, double hi) const
+        {
+            double m = 0, s = 0;
+            // Each bin spreads over [k - 0.5, k + 0.5) * binHz; it counts by how much of that lies in the band.
+            const int k0 = std::max (1, (int) std::floor (lo / binHz)), k1 = std::min ((int) powM.size() - 1, (int) std::ceil (hi / binHz));
+            for (int k = k0; k <= k1; ++k)
+            {
+                const double a = std::max (lo, (k - 0.5) * binHz), b = std::min (hi, (k + 0.5) * binHz);
+                if (b <= a)
+                    continue;
+                const double share = (b - a) / binHz;
+                m += powM[(size_t) k] * share;
+                s += powS[(size_t) k] * share;
+            }
+            m /= scale;
+            s /= scale;
+            return { m, s };
+        }
+    };
 }
 
 SpectralAnalysis analyseSpectrum (const float* left, const float* right, int n, double sampleRate)
 {
     SpectralAnalysis result;
-    int order = 12;
-    while (sampleRate / (1 << order) > 3.0 && order < 16)
-        ++order;
-    const int size = 1 << order;
-    if (n < size)
+    const Welch welch (left, right, n, sampleRate);
+    if (! welch.valid())
         return result;
-
-    juce::dsp::FFT fft (order);
-    const auto w = hann (size);
-    const double norm = windowPower (w) * size / 2;   // a full-scale sine reads about 0 dB
-    std::vector<float> bufM ((size_t) size * 2), bufS ((size_t) size * 2);
-    std::vector<double> powM ((size_t) size / 2 + 1, 0), powS ((size_t) size / 2 + 1, 0);
-    int frames = 0;
-    for (int start = 0; start + size <= n; start += size / 2, ++frames)
-    {
-        for (int i = 0; i < size; ++i)
-        {
-            const float l = left[start + i], r = right[start + i];
-            bufM[(size_t) i] = 0.5f * (l + r) * w[(size_t) i];
-            bufS[(size_t) i] = 0.5f * (l - r) * w[(size_t) i];
-        }
-        std::fill (bufM.begin() + size, bufM.end(), 0.0f);
-        std::fill (bufS.begin() + size, bufS.end(), 0.0f);
-        fft.performFrequencyOnlyForwardTransform (bufM.data(), true);
-        fft.performFrequencyOnlyForwardTransform (bufS.data(), true);
-        for (size_t k = 0; k < powM.size(); ++k)
-        {
-            powM[k] += (double) bufM[k] * bufM[k];
-            powS[k] += (double) bufS[k] * bufS[k];
-        }
-    }
-    const double binHz = sampleRate / size;
     for (int t = 0; t < kThirds; ++t)
     {
         const double fc = thirdCentre (t);
-        const double lo = fc * std::pow (10.0, -0.05), hi = fc * std::pow (10.0, 0.05);
-        double m = 0, s = 0;
-        // Each bin spreads over [k - 0.5, k + 0.5) * binHz; it counts by how much of that lies in the band.
-        const int k0 = std::max (1, (int) std::floor (lo / binHz)), k1 = std::min ((int) powM.size() - 1, (int) std::ceil (hi / binHz));
-        for (int k = k0; k <= k1; ++k)
-        {
-            const double a = std::max (lo, (k - 0.5) * binHz), b = std::min (hi, (k + 0.5) * binHz);
-            if (b <= a)
-                continue;
-            const double share = (b - a) / binHz;
-            m += powM[(size_t) k] * share;
-            s += powS[(size_t) k] * share;
-        }
-        m /= frames * norm;
-        s /= frames * norm;
+        const auto [m, s] = welch.band (fc * std::pow (10.0, -0.05), fc * std::pow (10.0, 0.05));
         // L² + R² = 2 (M² + S²).
         result.mid[(size_t) t] = db (m);
         result.side[(size_t) t] = db (s);
@@ -93,6 +118,15 @@ SpectralAnalysis analyseSpectrum (const float* left, const float* right, int n, 
     }
     result.valid = true;
     return result;
+}
+
+double bandPower (const float* left, const float* right, int n, double sampleRate, double lo, double hi)
+{
+    const Welch welch (left, right, n, sampleRate);
+    if (! welch.valid())
+        return -300;
+    const auto [m, s] = welch.band (lo, hi);
+    return db (m + s);
 }
 
 double referenceLevel (const ThirdCurve& curve) noexcept

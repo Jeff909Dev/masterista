@@ -67,3 +67,20 @@ it("does not present a sub-threshold Q adjustment as two identical settings", ()
   expect(fitGroups(fit)).toEqual([]);
   expect(fitSummary(fit)).toBe("No settings changed");
 });
+
+it("reports WARMTH as a percent in the EQ group and keeps its reset in the 56 characters", () => {
+  const fit: LastFit = { action: "goal", gainDb: 8.3, changes: {
+    eq: [{ id: "eq.2.gain", before: 0, after: 2.1, hz: 80 }, { id: "eq.warmth", before: 0.6, after: 0 }],
+    punch: [{ id: "punch.amount", before: 0, after: 0.2 }], glue: [], stereo: [], limit: [],
+  } };
+  expect(fitGroups(fit)[0]?.rows).toEqual([
+    { label: "Band 2 · low shelf", before: "80 Hz 0.0 dB", after: "80 Hz +2.1 dB" },
+    { label: "Warmth", before: "60%", after: "0%" },
+  ]);
+  const summary = fitSummary(fit);
+  expect(summary).toBe("EQ 80 Hz 0→+2.1 dB · WARMTH 60%→0% · LIMIT GAIN +8.3 dB");
+  expect(summary.length).toBeLessThanOrEqual(56);
+  fit.changes.eq = [{ id: "eq.warmth", before: 0.35, after: 0 }];
+  fit.gainDb = null;
+  expect(fitSummary(fit)).toBe("WARMTH 35% → 0% · PUNCH 0 → +20");
+});

@@ -8,7 +8,7 @@ export function fitValue(id: string, value: number) {
   if (id === "limit.target") return `${signed(LOUDNESS_TARGETS[value] ?? -9, 0)} LUFS`;
   if (id === "glue.mode") return GLUE_MODES[value]?.toUpperCase() ?? "—";
   if (id === "punch.amount") return signed(value * 100, 0);
-  if (id === "glue.amount" || id === "eq.mix" || id === "limit.drive") return percent(value);
+  if (id === "glue.amount" || id === "eq.mix" || id === "eq.warmth" || id === "limit.drive") return percent(value);
   if (id.endsWith(".freq")) return freqWithUnit(value);
   if (id.endsWith(".q")) return value.toFixed(2);
   if (PARAM_BY_ID.get(id)?.kind === "bool") return value ? "ON" : "OFF";
@@ -61,6 +61,7 @@ export function fitGroups(fit: LastFit): FitGroup[] {
           });
         });
         single("mix", "Amount");
+        single("warmth", "Warmth");
         break;
       case "punch":
         single("amount", "Attack");
@@ -117,6 +118,8 @@ export function fitSummary(fit: LastFit) {
     if (line([...parts, part]).length <= 56) parts.push(part);
   };
   if (bands[0]) add(`EQ ${freqWithUnit(bands[0].hz!)}`, bands[0]);
+  // A fit only ever brings WARMTH back to 0: say so before PUNCH, since the producer turned it up.
+  add("WARMTH", eq.find(c => c.id === "eq.warmth"));
   add("PUNCH", punch.find(c => c.id === "punch.amount"));
   add("GLUE", glue.find(c => c.id === "glue.amount") ?? glue.find(c => c.id === "glue.mode"));
   const width = biggest(stereo.filter(c => c.id !== "stereo.on"))[0];

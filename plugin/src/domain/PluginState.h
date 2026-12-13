@@ -57,6 +57,31 @@ private:
     std::atomic<std::uint64_t> blocks { 0 };
 };
 
+/** WARMTH's bells as the assistant fitted them, for the audio thread: one atomic per number, as the
+    parameters are. */
+class SharedBells
+{
+public:
+    SharedBells() noexcept { store (kFlatWarmth); }
+    void store (const WarmthBells& bells) noexcept
+    {
+        for (size_t b = 0; b < bells.size(); ++b)
+            for (const auto [i, v] : { std::pair { 0, bells[b].freq }, std::pair { 1, bells[b].gain }, std::pair { 2, bells[b].q } })
+                values[3 * b + (size_t) i].store (v, std::memory_order_relaxed);
+    }
+    WarmthBells load() const noexcept
+    {
+        WarmthBells bells;
+        for (size_t b = 0; b < bells.size(); ++b)
+            bells[b] = { values[3 * b].load (std::memory_order_relaxed), values[3 * b + 1].load (std::memory_order_relaxed),
+                         values[3 * b + 2].load (std::memory_order_relaxed) };
+        return bells;
+    }
+
+private:
+    std::array<std::atomic<double>, 3 * kWarmthBells> values;
+};
+
 struct FitChange
 {
     std::string id;
@@ -91,6 +116,7 @@ struct View
     std::vector<std::pair<std::string, double>> params;
     std::string presetId;
     bool presetModified = false, presenceArmed = false, gainManual = false;
+    WarmthBells warmthBells = kFlatWarmth;
     std::vector<std::string> smart;
     int phase = 0;                // 0 idle, 1 listening, 2 solving, 3 ready
     double progress = 0;
@@ -130,10 +156,12 @@ public:
     // Read by the audio thread.
     std::atomic<double> glueRef { -12 };
     std::atomic<double> presenceRatio { 0 };
+    SharedBells warmthBells;
     ChainSettings current() const noexcept
     {
         auto s = params.read (glueRef.load (std::memory_order_relaxed));
         s.presenceRatio = presenceRatio.load (std::memory_order_relaxed);
+        s.warmthBells = warmthBells.load();
         return s;
     }
     std::atomic<bool> compare { false };
@@ -192,6 +220,7 @@ private:
         std::string presetId;
         bool modified = false, gainManual = false;
         double glueRef = -12, presenceRatio = 0;
+        WarmthBells warmthBells = kFlatWarmth;
         std::optional<LastFit> fit;
         std::optional<GainSolution> solution;
         std::optional<Verdict> verdict;
@@ -225,6 +254,7 @@ private:
         std::optional<std::array<EqBand, kEqBands>> bands;
         std::uint64_t generation = 0;
         double presenceRatio = 0;
+        WarmthBells warmthBells = kFlatWarmth;
     };
 
     struct Step

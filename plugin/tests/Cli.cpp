@@ -1,9 +1,11 @@
-// MasteristaTests --master <song> <folder> [preset ...]
+// MasteristaTests --master <song> <folder> [preset ...] [--warmth <0-100>] [--gain <dB>]
 // Masters a whole song offline the way the plug-in does: finds its loudest 12 s (what the producer
 // would play into ANALYZE), analyses them, tailors each goal, solves the gain, renders the song through
 // the chain (latency removed) as 24-bit WAVs, and writes LEEME.txt with what it measured and set.
 // Without presets: the song's best smart goal, House – Balanced, Tech House – Loud and Tight and
-// Streaming – Balanced. Only ever writes into <folder>.
+// Streaming – Balanced. --warmth sets WARMTH as the producer would after the fit (the gain is solved
+// with it); --gain replaces the solved gain, to compare a render with one made elsewhere. Only ever
+// writes into <folder>.
 
 #include "../src/analysis/Assistant.h"
 #include "../src/analysis/Reference.h"
@@ -162,7 +164,7 @@ int runMasterCli (int argc, char** argv)
 {
     if (argc < 4)
     {
-        std::cerr << "usage: MasteristaTests --master <song> <folder> [preset ...]\n";
+        std::cerr << "usage: MasteristaTests --master <song> <folder> [preset ...] [--warmth <0-100>] [--gain <dB>]\n";
         return 2;
     }
     const juce::File songFile { juce::String (argv[2]) };
@@ -180,8 +182,22 @@ int runMasterCli (int argc, char** argv)
     const auto smart = rankPresets (a, library(), 10);
 
     std::vector<std::string> ids;
+    double warmth = 0;
+    std::optional<double> pinnedGain;
     for (int i = 4; i < argc; ++i)
-        ids.emplace_back (argv[i]);
+    {
+        const std::string arg = argv[i];
+        if ((arg == "--warmth" || arg == "--gain") && i + 1 < argc)
+        {
+            const double value = std::atof (argv[++i]);
+            if (arg == "--warmth")
+                warmth = std::clamp (value / 100, 0.0, 1.0);
+            else
+                pinnedGain = value;
+        }
+        else
+            ids.push_back (arg);
+    }
     if (ids.empty())
     {
         ids = { smart.empty() ? "house/balanced" : smart.front(), "house/balanced", "tech-house/loud-tight", "streaming/balanced" };
@@ -223,12 +239,17 @@ int runMasterCli (int argc, char** argv)
             if (f.id == preset->family)
                 familyName = f.name;
         const double target = kLoudnessTargets[(size_t) nearestLoudness (preset->goal)];
-        const auto tailored = tailor (section, a, *preset, suggest (a, *preset, ChainSettings {}, Locks {}), target, true);
-        const auto s = tailored.settings;
+        auto suggested = suggest (a, *preset, ChainSettings {}, Locks {});
+        suggested.warmth = warmth;
+        const auto tailored = tailor (section, a, *preset, suggested, target, true);
+        auto s = tailored.settings;
         const auto solved = tailored.solution;
+        if (pinnedGain)
+            s.gainDb = *pinnedGain;
         const auto out = render (*song, s);
         const auto m = measure (out.getReadPointer (0), out.getReadPointer (1), out.getNumSamples(), song->rate);
-        const auto file = folder.getChildFile (juce::String (index) + " " + name + " - Masterista " + familyName + " - " + preset->name + ".wav");
+        const auto file = folder.getChildFile (juce::String (index) + " " + name + " - Masterista " + familyName + " - " + preset->name
+                                               + (warmth > 0 ? " - Warmth " + juce::String (juce::roundToInt (warmth * 100)) : juce::String()) + ".wav");
         if (! write (file, out, song->rate))
         {
             std::cerr << "cannot write " << file.getFullPathName() << "\n";
@@ -238,10 +259,13 @@ int runMasterCli (int argc, char** argv)
         const auto after = insideGoal (analyseSpectrum (out.getReadPointer (0), out.getReadPointer (1), out.getNumSamples(), song->rate), *preset);
         std::cout << file.getFileName() << ": balance inside the goal " << fixed (before, 0) << "% -> " << fixed (after, 0) << "%, " << fixed (m.maxShortTerm) << " LUFS ST max, " << fixed (m.integrated) << " integrated, "
                   << fixed (m.truePeak) << " dBTP, capture " << fixed (solved.achieved, 3) << " LUFS ST, presence ratio "
-                  << fixed (s.presenceRatio, 4) << "\n";
+                  << fixed (s.presenceRatio, 4) << ", gain " << fixed (s.gainDb, 2) << " dB (solved " << fixed (solved.gainDb, 2)
+                  << "), warmth bells " << fixed (s.warmthBells[0].gain) << " dB " << fixed (s.warmthBells[0].freq, 0) << " Hz, "
+                  << fixed (s.warmthBells[1].gain) << " dB " << fixed (s.warmthBells[1].freq, 0) << " Hz at full\n";
         leeme << index << ". " << familyName << " – " << preset->name << "  (" << file.getFileName() << ")\n"
-              << "   Objetivo " << fixed (target, 0) << " LUFS · techo " << fixed (s.ceilingDb) << " dBTP · ganancia resuelta "
-              << fixed (s.gainDb) << " dB · " << (solved.reached ? "objetivo alcanzado" : "no llega al objetivo") << "\n"
+              << "   Objetivo " << fixed (target, 0) << " LUFS · techo " << fixed (s.ceilingDb) << " dBTP · ganancia "
+              << (pinnedGain ? "fijada a mano " : "resuelta ") << fixed (s.gainDb, pinnedGain ? 2 : 1) << " dB · "
+              << (solved.reached ? "objetivo alcanzado" : "no llega al objetivo") << "\n"
               << "   Resultado: " << fixed (m.maxShortTerm) << " LUFS short-term máx, " << fixed (m.integrated) << " LUFS integrados, pico "
               << fixed (m.truePeak) << " dBTP, " << fixed (m.maxShortTerm - whole.maxShortTerm) << " dB más fuerte que la mezcla\n"
               << "   Balance (por octavas) dentro del rango del objetivo, 40 Hz-12 kHz: mezcla " << fixed (before, 0) << " %, máster " << fixed (after, 0) << " %\n"
@@ -249,6 +273,10 @@ int runMasterCli (int argc, char** argv)
         for (size_t b = 1; b < (size_t) kEqBands; ++b)
             if (std::abs (s.bands[b].gain) >= 0.1)
                 leeme << " " << fixed (s.bands[b].freq, 0) << " Hz " << (s.bands[b].gain > 0 ? "+" : "") << fixed (s.bands[b].gain) << " dB";
+        if (warmth > 0)
+            leeme << "\n   CALIDEZ " << fixed (warmth * 100, 0) << " %: " << fixed (s.warmthBells[0].gain * warmth, 2) << " dB a 4,6 kHz · "
+                  << (s.warmthBells[1].gain > 0 ? "+" : "") << fixed (s.warmthBells[1].gain * warmth, 2) << " dB a " << fixed (s.warmthBells[1].freq, 0)
+                  << " Hz (al 100 %: " << fixed (s.warmthBells[0].gain) << " y " << fixed (s.warmthBells[1].gain) << " dB)";
         leeme << "\n   PUNCH " << (s.punch >= 0 ? "+" : "") << fixed (s.punch * 100, 0) << " · GLUE " << glueName (s.glueMode) << " "
               << fixed (s.glueAmount * 100, 0) << " · DRIVE " << fixed (s.drive * 100, 0) << " · STEREO";
         for (size_t b = 0; b < (size_t) kStereoBands; ++b)

@@ -179,7 +179,14 @@ const SHOTS = [
     const cut = p.locator('[data-band="1"]')
     for (let i = 0; i < 12; i++) await cut.press('ArrowRight')
     await p.getByRole('tablist').getByText('LOW CUT', { exact: true }).waitFor()
+    // The three hint lines from 700 px of strip; at the minimum width WARMTH's readout takes their room and
+    // the hint is a mouse icon whose tooltip says the same.
+    await p.setViewportSize({ width: 760, height: 720 })
     await p.getByText('SHIFT · FINE', { exact: true }).waitFor()
+    await p.setViewportSize({ width: 680, height: 720 })
+    const hint = p.locator('#eq-gesture-hint')
+    await hint.locator('svg').waitFor()
+    assert.match(await hint.getAttribute('title'), /^Drag the node horizontally .* Hold Shift for fine moves\.$/)
   } },
   { name: '21-quieter-master', query: 'analysis=ready&mix=hot&t=4' },
   { name: '22-equal-loudness', query: 'analysis=ready&mix=hot&tab=limit&t=4', act: async (p) => {
@@ -439,6 +446,15 @@ const fitButton = p => p.getByRole('button', { name: /^Show changes from the las
 const inlineUndo = p => p.locator('.analysis-status').getByRole('button', { name: 'Undo A/B copy' })
 const slotB = p => p.getByRole('radio', { name: 'B', exact: true })
 const presence = p => p.getByRole('tabpanel').getByText(/DYNAMIC 4.2 kHz/)
+const warmthReadout = p => p.locator('[data-readout="warmth"]')
+const warmthCurve = p => p.locator('[data-curve="warmth"]')
+const eqLegend = p => p.getByRole('tabpanel').locator('.h-6').first()
+async function warmthTo60(p) {
+  const knob = p.locator('[data-param="eq.warmth"]')
+  for (let i = 0; i < 6; i++) await knob.press('PageUp')
+  await warmthReadout(p).filter({ hasText: '−1.6 dB 4.6k+1.3 dB 430' }).waitFor()
+  assert.equal(await knob.getAttribute('aria-valuetext'), '60% · −1.6 dB 4.6k · +1.3 dB 430')
+}
 // The table itself is the scrollport, including when a long fit is open during a resize.
 async function checkFitTable(p, scroll = false) {
   const table = p.getByRole('table', { name: 'Settings before and after' })
@@ -809,6 +825,36 @@ const scenarios = [
     await waiting(p)
     await p.locator('.analysis-status').getByText('Play the loudest part in your DAW.', { exact: true }).waitFor()
   }],
+  ['warmth-up', `${ready}&presence=armed`, async p => {
+    await warmthTo60(p)
+    await warmthCurve(p).waitFor()
+    await eqLegend(p).getByText('WARMTH', { exact: true }).waitFor()
+    await p.locator('#readout-eq').getByText('WARMTH', { exact: true }).waitFor()
+    await p.locator('#readout-eq').getByText('60%', { exact: true }).waitFor()
+    assert.equal(await warmthReadout(p).evaluate(el => getComputedStyle(el).color), 'rgb(230, 230, 234)')
+  }],
+  ['warmth-fitted', `${ready}&presence=armed`, async p => {
+    await warmthReadout(p).filter({ hasText: '0.0 dB 4.6k0.0 dB 430' }).waitFor()
+    assert.equal(await warmthCurve(p).count(), 0)
+    assert.equal(await eqLegend(p).getByText('WARMTH', { exact: true }).count(), 0)
+  }],
+  ['warmth-not-needed', ready, p => warmthReadout(p).filter({ hasText: 'NOT NEEDEDFOR THIS MIX' }).waitFor()],
+  ['warmth-before-analyze', 't=4', p => warmthReadout(p).filter({ hasText: 'FLAT UNTILANALYZE' }).waitFor()],
+  ['warmth-kept', `${ready}&presence=armed`, async p => {
+    await warmthTo60(p)
+    await p.getByRole('button', { name: 'REAPPLY', exact: true }).click()
+    await warmthReadout(p).filter({ hasText: '−1.6 dB 4.6k+1.3 dB 430' }).waitFor()
+    assert.equal(await p.locator('[data-param="eq.warmth"]').getAttribute('aria-valuetext'), '60% · −1.6 dB 4.6k · +1.3 dB 430')
+    assert.equal(await fitButton(p).filter({ hasText: 'WARMTH' }).count(), 0)
+    assert.equal(await warmthCurve(p).count(), 1)
+  }],
+  ['warmth-eq-off', `${ready}&presence=armed`, async p => {
+    await warmthTo60(p)
+    await p.getByRole('button', { name: 'Enable EQ' }).click()
+    await eqLegend(p).getByText('EQ OFF', { exact: true }).waitFor()
+    assert.equal(await warmthCurve(p).count(), 0)
+    assert.equal(await warmthReadout(p).evaluate(el => getComputedStyle(el).color), 'rgb(147, 147, 157)')
+  }],
 ]
 for (const [i, [name, query, act]] of scenarios.entries())
   for (const [suffix, size] of [['min', min], ['default', undefined], ['max', max]])
@@ -878,7 +924,8 @@ for (const shot of SHOTS) {
     const amount = document.querySelector('[data-param="eq.mix"]')?.parentElement
     if (hint && amount) {
       const box = hint.getBoundingClientRect()
-      for (const line of hint.querySelectorAll('[aria-hidden="true"]')) {
+      // Below 700 px the lines give way to an icon: only the lines on screen must fit.
+      for (const line of [...hint.querySelectorAll('span[aria-hidden="true"]')].filter(el => el.getClientRects().length)) {
         const range = document.createRange()
         range.selectNodeContents(line)
         const ink = range.getBoundingClientRect()
@@ -887,6 +934,8 @@ for (const shot of SHOTS) {
             ink.right + 12 > amount.getBoundingClientRect().left) issues.push(`Crowded EQ hint: ${line.textContent}`)
       }
     }
+    const warmth = document.querySelector('[data-readout="warmth"]')
+    if (warmth && warmth.scrollWidth > warmth.clientWidth + 1) issues.push('Crowded WARMTH readout')
     return issues
   })
   errors.push(...defects)

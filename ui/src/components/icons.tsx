@@ -72,3 +72,10 @@ export const IconReference = (p: IconProps) => (
     <circle cx="8" cy="8" r="1.5" />
   </Icon>
 );
+/** The EQ's mouse gestures (drag, wheel, double-click) where their three hint lines have no room. */
+export const IconMouse = (p: IconProps) => (
+  <Icon {...p}>
+    <rect x="3.5" y="1.5" width="9" height="13" rx="4.5" />
+    <path d="M8 1.5V7M3.5 7h9" />
+  </Icon>
+);

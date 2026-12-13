@@ -61,6 +61,14 @@ namespace
                          { "fit", verdict->fit ? measurementVar (*verdict->fit) : juce::var() } });
     }
 
+    juce::var bellsVar (const WarmthBells& bells)
+    {
+        juce::Array<juce::var> out;
+        for (const auto& b : bells)
+            out.add (object ({ { "freq", b.freq }, { "gain", b.gain }, { "q", b.q } }));
+        return out;
+    }
+
     juce::var fitVar (const std::optional<LastFit>& fit)
     {
         if (! fit)
@@ -222,6 +230,7 @@ juce::var toVar (const View& view)
         { "smart", smart },
         { "lastFit", fitVar (view.lastFit) },
         { "presenceArmed", view.presenceArmed },
+        { "warmthBells", bellsVar (view.warmthBells) },
         { "gainManual", view.gainManual },
         { "analysis", object ({ { "phase", phases[(size_t) std::clamp (view.phase, 0, 3)] }, { "progress", view.progress }, { "matching", view.matching },
                                 { "waiting", view.waiting.empty() ? juce::var() : juce::var (juce::String (view.waiting)) },

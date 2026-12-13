@@ -22,8 +22,9 @@ import {
   type Slot,
   type SlotInfo,
   type SpectrumFrame,
+  type WarmthBell,
 } from "@shared/contract";
-import { bandsOf, curveAt, eqResponseDb, referenceLevel } from "../../domain/eq";
+import { curveAt, eqOf, eqResponseDb, referenceLevel } from "../../domain/eq";
 import type { Engine, EngineEventMap, EngineEventName, Unsubscribe } from "../types";
 import { MOCK_PRESETS, nearestLoudness, tolerance, type MockPreset } from "./profiles";
 
@@ -118,6 +119,11 @@ const MIX_TONE: number[] = (() => {
   return raw.map((v) => v - ref);
 })();
 
+/** WARMTH before a fit, and for a song that needs neither bell (the engine's kFlatWarmth). */
+const FLAT_WARMTH: readonly WarmthBell[] = [{ freq: 4600, gain: 0, q: 1.15 }, { freq: 430, gain: 0, q: 1.35 }];
+/** What the fit finds on the bright demo master: a loud 4.6 kHz edge to soften and a thin body to lift. */
+const BRIGHT_WARMTH: readonly WarmthBell[] = [{ freq: 4600, gain: -2.6, q: 1.15 }, { freq: 430, gain: 2.1, q: 1.35 }];
+
 const MIX = { maxShortTerm: -15.4, integrated: -16.8, truePeak: -1.3, psr: 14.1, correlation: 0.81, side: [-17.5, -12.4, -9.6, -7.1] };
 
 function defaults(): Record<string, number> {
@@ -161,6 +167,7 @@ export function createMockEngine(options: MockOptions): Engine {
   let playing = transport && !options.silent;
   let glueRef = -12;
   let presenceArmed = false;
+  let warmthBells = FLAT_WARMTH;
   let t = options.frozen ?? 0;
   let maxOut = -70;
   let maxIn = -70;
@@ -168,12 +175,12 @@ export function createMockEngine(options: MockOptions): Engine {
   let punchHit: PunchHit | null = null;
   let lastBeat = -1;
   // Match PluginState's parameter snapshots. The capture and reference file live outside history.
-  const snapshot = () => ({ params: { ...params }, presetId, modified, glueRef, presenceArmed, lastFit, verdict, gainManual, fittedEq, lockedAtFit, master: result?.master, louderDb: result?.louderDb });
+  const snapshot = () => ({ params: { ...params }, presetId, modified, glueRef, presenceArmed, warmthBells, lastFit, verdict, gainManual, fittedEq, lockedAtFit, master: result?.master, louderDb: result?.louderDb });
   type Snapshot = ReturnType<typeof snapshot>;
   const slots: Record<"a" | "b", Snapshot | null> = { a: null, b: null };
   function restore(saved: Snapshot) {
     Object.assign(params, saved.params);
-    ({ presetId, modified, glueRef, presenceArmed, lastFit, verdict, gainManual, fittedEq, lockedAtFit } = saved);
+    ({ presetId, modified, glueRef, presenceArmed, warmthBells, lastFit, verdict, gainManual, fittedEq, lockedAtFit } = saved);
     if (result && saved.master) result = { ...result, master: saved.master, louderDb: saved.louderDb ?? 0 };
   }
   function slotInfo(id: Slot): SlotInfo {
@@ -181,7 +188,7 @@ export function createMockEngine(options: MockOptions): Engine {
     const other = slots[id];
     if (!other) return { hasSettings: false, differs: false, presetId: null };
     const differs = other.gainManual !== gainManual || other.presetId !== presetId || other.glueRef !== glueRef || other.presenceArmed !== presenceArmed ||
-      PARAMS.some(p => params[p.id] !== other.params[p.id]);
+      other.warmthBells !== warmthBells || PARAMS.some(p => params[p.id] !== other.params[p.id]);
     return { hasSettings: true, differs, presetId: other.presetId };
   }
   type Step = { label: string; target: Slot; saved: Snapshot | null; copy: boolean };
@@ -215,6 +222,7 @@ export function createMockEngine(options: MockOptions): Engine {
       smart,
       lastFit,
       presenceArmed,
+      warmthBells: warmthBells.map((b) => ({ ...b })),
       gainManual,
       analysis: {
         phase,
@@ -277,6 +285,8 @@ export function createMockEngine(options: MockOptions): Engine {
       set(6, 5200, result ? diff(5200) : 0, 1);
       set(7, 10000, result ? diff(12000) : 0, 0.7);
       presenceArmed = !!result && !!options.bright;
+      // A goal keeps the WARMTH amount and refits the bells on the capture.
+      warmthBells = result && options.bright ? BRIGHT_WARMTH : FLAT_WARMTH;
       params["eq.mix"] = 1;
       params["eq.on"] = 1;
     }
@@ -456,13 +466,11 @@ export function createMockEngine(options: MockOptions): Engine {
   }
 
   function spectrum(): SpectrumFrame {
-    const bands = bandsOf(params);
-    const eqOn = (params["eq.on"] ?? 1) >= 0.5;
-    const mix = params["eq.mix"] ?? 1;
+    const eq = eqOf(params, warmthBells);
     const gain = (params["limit.on"] ?? 1) >= 0.5 ? (params["limit.gain"] ?? 0) - 5 : 0;
     const base = (f: number) => curveAt(THIRDS, MIX_TONE, f) - (options.breakdown ? (f < 150 ? 30 : 14) : 0) - 30 + (f > 16000 ? -6 * Math.log2(f / 16000) : 0);
     const inputAvg = DISPLAY_FREQS.map((f) => (playing ? base(f) : -120));
-    const outputAvg = DISPLAY_FREQS.map((f) => (playing ? base(f) + (compare ? result?.louderDb ?? 0 : eqResponseDb(bands, mix, eqOn, f) + gain) : -120));
+    const outputAvg = DISPLAY_FREQS.map((f) => (playing ? base(f) + (compare ? result?.louderDb ?? 0 : eqResponseDb(eq, f) + gain) : -120));
     const output = outputAvg.map((v, i) => (playing ? v + 1.6 * Math.sin(t * 6 + i * 0.35) + 0.8 * Math.sin(t * 2.1 + i * 0.9) - 0.8 : -120));
     const scope: number[] = [];
     for (let i = 0; i < 128; i++) {

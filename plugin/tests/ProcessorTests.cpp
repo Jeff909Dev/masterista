@@ -1371,3 +1371,101 @@ TEST ("drive: with DRIVE off, AUTO stops short of a -6 LUFS goal instead of crus
     if (v.verdict && lower.verdict)
         NEAR (v.verdict->master.maxShortTerm - lower.verdict->master.maxShortTerm, 0.1, 0.02);
 }
+
+TEST ("state: WARMTH and its bells follow EQ through goals, locks, history, A/B and sessions")
+{
+    MasteristaProcessor p;
+    auto& state = p.state();
+    const WarmthBells fitted { Bell { 4600, -2.6, 1.15 }, Bell { 430, 2.1, 1.35 } };
+    const auto warmth = [&] { return state.current().warmth; };
+    state.warmthBells.store (fitted);
+    CHECK (! send (p, R"({"type":"param.set","id":"eq.warmth","value":0.6})"));
+    NEAR (warmth(), 0.6, 1e-6);
+    const auto saved = state.save();
+    const auto sent = bridge::toVar (state.view())["warmthBells"];
+    CHECK (sent.size() == 2 && (double) sent[0]["gain"] == -2.6 && (double) sent[1]["freq"] == 430);
+
+    // A goal keeps the amount and flattens the bells until its fit; UNDO brings the bells back.
+    CHECK (! send (p, R"({"type":"preset.load","id":"house/balanced"})"));
+    CHECK (state.current().warmthBells == kFlatWarmth);
+    NEAR (warmth(), 0.6, 1e-6);
+    CHECK (! send (p, R"({"type":"history.undo"})"));
+    CHECK (state.current().warmthBells == fitted);
+    NEAR (warmth(), 0.6, 1e-6);
+
+    // EQ's lock keeps both through another goal.
+    CHECK (! send (p, R"({"type":"lock.set","module":"eq","locked":true})"));
+    CHECK (! send (p, R"({"type":"preset.load","id":"tech-house/balanced"})"));
+    CHECK (state.current().warmthBells == fitted);
+    NEAR (warmth(), 0.6, 1e-6);
+    CHECK (! send (p, R"({"type":"lock.set","module":"eq","locked":false})"));
+
+    // Each A/B slot has its own bells, and bells alone make the slots differ.
+    CHECK (! send (p, R"({"type":"slot.copy"})"));
+    CHECK (! send (p, R"({"type":"slot.select","slot":"b"})"));
+    CHECK (! state.view().slots[0].differs);
+    state.warmthBells.store (kFlatWarmth);
+    CHECK (state.view().slots[0].differs);
+    CHECK (! send (p, R"({"type":"slot.select","slot":"a"})"));
+    CHECK (state.current().warmthBells == fitted);
+    CHECK (! send (p, R"({"type":"slot.select","slot":"b"})"));
+    CHECK (state.current().warmthBells == kFlatWarmth);
+
+    // The session brings them back; one from before WARMTH opens flat and at 0.
+    CHECK (state.restore (saved.getData(), (int) saved.getSize()));
+    CHECK (state.current().warmthBells == fitted);
+    NEAR (warmth(), 0.6, 1e-6);
+    auto tree = juce::ValueTree::fromXml (*juce::AudioProcessor::getXmlFromBinary (saved.getData(), (int) saved.getSize()));
+    tree.removeProperty ("warmthBells", nullptr);
+    tree.removeChild (tree.getChildWithProperty ("id", "eq.warmth"), nullptr);
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary (*tree.createXml(), old);
+    CHECK (state.restore (old.getData(), (int) old.getSize()));
+    CHECK (state.current().warmthBells == kFlatWarmth);
+    NEAR (warmth(), 0, 1e-9);
+}
+
+TEST ("processor: ANALYZE fits WARMTH's bells at 0, and turning it up solves the gain level-matched")
+{
+    constexpr int rate = 44100, block = 512;
+    MasteristaProcessor p;
+    p.setPlayConfigDetails (2, 2, rate, block);
+    p.prepareToPlay (rate, block);
+    auto& state = p.state();
+    CHECK (! send (p, R"({"type":"preset.load","id":"house/balanced"})"));
+    CHECK (! send (p, R"({"type":"analysis.start"})"));
+    // A mix whose edge hits stand out: a 10 ms burst at 4.5 kHz every half second over pink noise.
+    auto x = test::pink (0.2, kAnalysisSeconds, rate, 345);
+    for (int i = 0; i < x.size(); ++i)
+        if (i % (rate / 2) < rate / 100)
+        {
+            const auto burst = (float) (0.5 * std::sin (2 * std::numbers::pi * 4500 * i / rate));
+            x.left[(size_t) i] += burst;
+            x.right[(size_t) i] += burst;
+        }
+    juce::MidiBuffer midi;
+    for (int i = 0; i < x.size(); i += block)
+    {
+        float* channels[] = { x.left.data() + i, x.right.data() + i };
+        juce::AudioBuffer<float> buffer (channels, 2, std::min (block, x.size() - i));
+        p.processBlock (buffer, midi);
+    }
+    state.tick();
+    state.finishJobs();
+    state.finishJobs();
+    CHECK (state.view().phase == 3);
+    const auto bells = state.current().warmthBells;
+    CHECK (bells[0].gain <= -1.1);
+    NEAR (state.current().warmth, 0, 1e-9);
+    const double gain = param (p, "limit.gain");
+    const double master = state.view().result->masterMaxShortTerm;
+
+    CHECK (! send (p, R"({"type":"param.set","id":"eq.warmth","value":0.6})"));
+    juce::Thread::sleep (400);   // the edit's solve waits for it to settle
+    state.tick();
+    state.finishJobs();
+    state.finishJobs();
+    CHECK (state.current().warmthBells == bells);
+    CHECK (std::abs (param (p, "limit.gain") - gain) >= 0.01);
+    NEAR (state.view().result->masterMaxShortTerm, master, 0.1);
+}

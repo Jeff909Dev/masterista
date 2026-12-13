@@ -50,6 +50,7 @@ struct ParamAtomics
     std::atomic<float>* ceiling = nullptr;
     std::atomic<float>* truePeak = nullptr;
     std::atomic<float>* target = nullptr;
+    std::atomic<float>* warmth = nullptr;
 
     void bind (juce::AudioProcessorValueTreeState& apvts);
     /** Any thread: the chain's settings now; the glue's reference comes separately. */

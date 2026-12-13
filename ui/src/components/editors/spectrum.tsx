@@ -1,6 +1,6 @@
 import { DISPLAY_FREQS, THIRDS, type EngineState, type SpectrumFrame } from "@shared/contract";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { curveAt, freqOfX, referenceLevel, xOfFreq } from "../../domain/eq";
+import { curveAt, eqOf, freqOfX, referenceLevel, warmthSounds, xOfFreq } from "../../domain/eq";
 import { freq, signed } from "../../domain/format";
 import { useEngine, useFeed } from "../../state/use-engine";
 import { useCanvas } from "../canvas";
@@ -58,12 +58,19 @@ export function Spectrum({ state, children }: {
 
 function Legend({ state, enabled }: { state: EngineState; enabled?: boolean }) {
   const source = state.compare ? state.analysis.result && !state.analysis.matching ? "MATCHED MIX" : "BYPASS" : state.analysis.result ? "MASTER" : "OUTPUT";
-  const item = (color: string, label: string, title: string, swatch: "line" | "band" = "line") => (
+  const swatches = {
+    line: (color: string) => ({ width: 12, height: 2, background: color }),
+    dash: (color: string) => ({ width: 12, height: 2, background: `repeating-linear-gradient(90deg, ${color} 0 4px, transparent 4px 7px)` }),
+    band: (color: string) => ({ width: 12, height: 8, background: "#1a1e25", boxShadow: `inset 0 0 0 1px ${color}` }),
+  };
+  const item = (color: string, label: string, title: string, swatch: keyof typeof swatches = "line") => (
     <span className="flex items-center gap-1.5" title={title}>
-      <span aria-hidden="true" className="inline-block" style={swatch === "line" ? { width: 12, height: 2, background: color } : { width: 12, height: 8, background: "#1a1e25", boxShadow: `inset 0 0 0 1px ${color}` }} />
+      <span aria-hidden="true" className="inline-block" style={swatches[swatch](color)} />
       {label}
     </span>
   );
+  // Only the EQ editor draws WARMTH's dashed curve, and only while it sounds.
+  const warm = enabled && warmthSounds(eqOf(state.params, state.warmthBells));
   return (
     <div
       className="flex h-6 items-center gap-3 px-3 font-mono text-[10px] tracking-[0.1em] text-[var(--muted)]"
@@ -76,6 +83,7 @@ function Legend({ state, enabled }: { state: EngineState; enabled?: boolean }) {
       {item("var(--mst-in)", state.compare ? "INPUT" : "MIX", "Your mix as it comes in, averaged")}
       {item("#3d4658", "GOAL", "The goal's tonal range: where a master of this kind sits", "band")}
       {enabled !== undefined && item(enabled ? "#ffffff" : "var(--dfx-disabled)", "EQ", "EQ response in dB")}
+      {warm && item("#ffffff", "WARMTH", "WARMTH's two bells alone, at the knob's amount", "dash")}
     </div>
   );
 }

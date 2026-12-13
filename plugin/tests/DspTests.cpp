@@ -487,3 +487,59 @@ TEST ("sound: the presence bell keeps timing and recovery across host block boun
     NEAR (gain (900), -1.5, 0.01);
     NEAR (gain (1450), 0, 0.01);
 }
+
+TEST ("WARMTH: at 0 the chain plays bit for bit as with flat bells, whatever the fit")
+{
+    auto s = neutral();
+    s.punch = 0.3;
+    s.glueOn = true;
+    s.glueAmount = 0.4;
+    s.stereoOn = true;
+    s.sideDb = { -12, 0, -2, 1 };
+    s.bands[3].gain = 1.5;
+    s.gainDb = 9;
+    s.drive = 0.25;
+    s.ceilingDb = -0.5;
+    auto fitted = s;
+    fitted.warmthBells = { Bell { 4600, -2.6, 1.15 }, Bell { 430, 2.1, 1.35 } };
+    const auto in = test::pink (0.3, 2, 48000, 11);
+    MasterChain a, b;
+    a.prepare (48000, 512);
+    b.prepare (48000, 512);
+    const auto flat = run (a, in, s, 512), zero = run (b, in, fitted, 512);
+    CHECK (flat.left == zero.left && flat.right == zero.right);
+}
+
+TEST ("WARMTH: its bells play the knob's share of their gain, inside the EQ and apart from AMOUNT")
+{
+    auto s = lab::isolated();
+    s.eqOn = true;
+    for (auto& band : s.bands)
+        band.on = false;
+    s.warmthBells = { Bell { 4600, -2.6, 1.15 }, Bell { 430, 2.1, 1.35 } };
+    const auto gainAt = [&] (double hz, double warmth, bool eqOn = true, double mix = 1)
+    {
+        auto t = s;
+        t.warmth = warmth;
+        t.eqOn = eqOn;
+        t.eqMix = mix;
+        const auto in = test::sine (hz, 0.1, 1.5, lab::rate);
+        const auto out = lab::process (in, t).audio;
+        const int from = lab::rate / 2, n = lab::rate;
+        return lab::powerDb (lab::meanSquare (out.left.data() + from, n) / lab::meanSquare (in.left.data() + from, n));
+    };
+    const auto expected = [&] (double hz, double warmth)
+    {
+        double db = 0;
+        for (const auto& bell : s.warmthBells)
+            db += bandResponseDb (BandType::bell, bell.freq, bell.gain * warmth, bell.q, hz, lab::rate);
+        return db;
+    };
+    for (const double hz : { 430.0, 1000.0, 4600.0 })
+        for (const double warmth : { 0.6, 1.0 })
+            NEAR (gainAt (hz, warmth), expected (hz, warmth), 0.01);
+    NEAR (expected (4600, 1), -2.6, 0.05);
+    NEAR (expected (430, 0.6), 1.26, 0.05);
+    NEAR (gainAt (4600, 1, true, 0.5), expected (4600, 1), 0.01);   // AMOUNT scales the bands only
+    NEAR (gainAt (4600, 1, false), 0, 0.01);                       // EQ off takes WARMTH with it
+}

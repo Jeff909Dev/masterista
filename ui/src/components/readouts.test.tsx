@@ -79,6 +79,10 @@ it("accepts complete bridge payloads and rejects missing groups and partial hits
   expect(EVENT_GUARDS.state({ ...state, slots: {} })).toBe(false);
   expect(EVENT_GUARDS.state({ ...state, lastFit: { ...state.lastFit, context: { "eq.4.gain": "0" } } })).toBe(false);
   expect(EVENT_GUARDS.state({ ...state, lastFit: { ...state.lastFit, changes: {} } })).toBe(false);
+  const { warmthBells, ...withoutBells } = state;
+  expect(EVENT_GUARDS.state(withoutBells)).toBe(false);
+  expect(EVENT_GUARDS.state({ ...state, warmthBells: warmthBells.slice(0, 1) })).toBe(false);
+  expect(EVENT_GUARDS.state({ ...state, warmthBells: [warmthBells[0], { freq: 430, gain: "2.1", q: 1.35 }] })).toBe(false);
   expect(EVENT_GUARDS.meters(meters.latest)).toBe(true);
   expect(EVENT_GUARDS.meters({ ...meters.latest, punchHit: { ...meters.latest?.punchHit, outputDb: [0] } })).toBe(false);
 });
@@ -109,4 +113,35 @@ it.each([
   } finally {
     engine.dispose();
   }
+});
+
+it("reads out WARMTH's bells at the knob's amount, draws them dashed while they sound and says when they are flat", async () => {
+  const at = async (query: string, warmth?: number) => {
+    const engine = createMockEngine(mockOptionsFromSearch(`?${query}`));
+    let state!: EngineState;
+    engine.on("state", s => { state = s; });
+    try {
+      await engine.send({ type: "ui.ready" });
+      if (warmth !== undefined) await engine.send({ type: "param.set", id: "eq.warmth", value: warmth });
+      return renderToStaticMarkup(
+        <EngineContext.Provider value={{ kind: "mock", state, meters: createFeed(), spectrum: createFeed(), send: async () => ({ ok: true }),
+          compareError: "", commandError: "", replacement: "", dismissReplacement: () => {} }}>
+          <EqEditor state={state} selected={3} onSelect={() => {}} />
+        </EngineContext.Provider>,
+      );
+    } finally {
+      engine.dispose();
+    }
+  };
+  const up = await at("analysis=ready&presence=armed&t=4", 0.6);
+  expect(up).toContain("−1.6 dB 4.6k");
+  expect(up).toContain("+1.3 dB 430");
+  expect(up).toContain('data-curve="warmth"');
+  expect(up).toContain('aria-valuetext="60% · −1.6 dB 4.6k · +1.3 dB 430"');
+  const resting = await at("analysis=ready&presence=armed&t=4");
+  expect(resting).toContain("0.0 dB 4.6k");
+  expect(resting).not.toContain('data-curve="warmth"');
+  expect(await at("analysis=ready&t=4")).toContain("NOT NEEDED");
+  expect(await at("t=4", 1)).toContain("FLAT UNTIL");
+  expect(await at("t=4", 1)).not.toContain('data-curve="warmth"');
 });

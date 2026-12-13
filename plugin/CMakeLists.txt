@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Masterista VERSION 1.2.0 LANGUAGES C CXX)
+project(Masterista VERSION 1.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,6 +51,7 @@ set(MST_CORE_SOURCES
     src/analysis/Profiles.cpp
     src/analysis/Spectrum.cpp
     src/analysis/Assistant.cpp
+    src/analysis/Warmth.cpp
     src/analysis/Reference.cpp
     src/domain/Params.cpp
     src/domain/PluginState.cpp

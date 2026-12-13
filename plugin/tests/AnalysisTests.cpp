@@ -1,5 +1,6 @@
 #include "../src/analysis/Assistant.h"
 #include "../src/analysis/Profiles.h"
+#include "../src/analysis/Warmth.h"
 #include "../src/plugin/Demo.h"
 #include "SoundLab.h"
 #include "Test.h"
@@ -487,4 +488,88 @@ TEST ("a locked LIMIT in bypass still fits the other stages and leaves its store
     dry.gainDb = 0;
     dry.drive = 0;
     NEAR (fit.measured.maxShortTerm, masterLoudness (section, dry), 1e-8);
+}
+
+TEST ("WARMTH: each bell arms only outside the club's middle half, sized by the gap it measured")
+{
+    // A master with a loud edge and loud hits, its body short at 398 and 501 Hz (Mix A's House – Balanced).
+    const auto a = fitWarmth ({ .edgeRms = -34.92, .edgeHits = -23.21, .body = -1.547, .third398 = -1.856, .third501 = -1.840 });
+    CHECK (a[0] == (Bell { 4600, -2.6, 1.15 }));
+    CHECK (a[1] == (Bell { 430, 2.1, 1.35 }));
+    // Hits loud enough to cap the cut; 501 Hz already full, so the lift centres lower (Mix B's).
+    const auto b = fitWarmth ({ .edgeRms = -35.12, .edgeHits = -22.89, .body = -0.912, .third398 = -2.46, .third501 = 0.539 });
+    CHECK (b[0] == (Bell { 4600, -2.7, 1.15 }));
+    CHECK (b[1] == (Bell { 350, 1.5, 1.35 }));
+    // Loud hits on a quiet edge, or a loud edge without loud hits: no cut.
+    CHECK (fitWarmth ({ .edgeRms = -36, .edgeHits = -23 })[0].gain == 0);
+    CHECK (fitWarmth ({ .edgeRms = -34, .edgeHits = -25.5 })[0].gain == 0);
+    // A short body with a full 398 Hz third, or a body inside the middle half: no lift.
+    CHECK (fitWarmth ({ .body = -0.6, .third398 = -1.0, .third501 = -2 })[1] == kFlatWarmth[1]);
+    CHECK (fitWarmth ({ .body = -0.3, .third398 = -2.0, .third501 = -2 })[1] == kFlatWarmth[1]);
+    // The lift stops at 2.25 dB, which reads 2.2 at a tenth (ties to even).
+    NEAR (fitWarmth ({ .body = -3, .third398 = -3, .third501 = -3 })[1].gain, 2.2, 1e-12);
+    CHECK (fitWarmth ({}) == kFlatWarmth);
+}
+
+TEST ("WARMTH: the reading is the same at any level and hears the edge's hits apart from its average")
+{
+    constexpr double rate = 44100;
+    const auto x = test::pink (0.2, 12, rate, 77);
+    const auto read = [] (const test::Stereo& s) { return readWarmth (s.left.data(), s.right.data(), s.size(), rate); };
+    const auto plain = read (x);
+    auto twice = x;
+    for (auto* channel : { &twice.left, &twice.right })
+        for (auto& v : *channel)
+            v *= 2;
+    const auto louder = read (twice);
+    NEAR (louder.edgeRms, plain.edgeRms, 1e-6);
+    NEAR (louder.edgeHits, plain.edgeHits, 1e-6);
+    NEAR (louder.body, plain.body, 1e-9);
+    NEAR (plain.body, 0, 0.3);   // pink noise is flat on the goals' scale
+    // A 10 ms burst at 4.5 kHz every half second: the hits rise far more than the average.
+    auto bursts = x;
+    for (int i = 0; i < bursts.size(); ++i)
+        if (i % (int) (rate / 2) < (int) (rate / 100))
+        {
+            const auto burst = (float) (0.3 * std::sin (2 * std::numbers::pi * 4500 * i / rate));
+            bursts.left[(size_t) i] += burst;
+            bursts.right[(size_t) i] += burst;
+        }
+    const auto bright = read (bursts);
+    CHECK (bright.edgeHits - plain.edgeHits > bright.edgeRms - plain.edgeRms + 3);
+}
+
+TEST ("assistant: WARMTH's bells come from the master without them, then the gain is solved with them")
+{
+    constexpr double rate = 44100;
+    auto x = test::pink (0.2, 12, rate, 91);
+    for (int i = 0; i < x.size(); ++i)
+        if (i % (int) (rate / 2) < (int) (rate / 100))
+        {
+            const auto burst = (float) (0.4 * std::sin (2 * std::numbers::pi * 4500 * i / rate));
+            x.left[(size_t) i] += burst;
+            x.right[(size_t) i] += burst;
+        }
+    const Section section { std::move (x.left), std::move (x.right), rate };
+    const auto mix = analyseSection (section);
+    auto goal = *library().find ("house/balanced");
+    goal.tone = mix.tone;   // nothing for the EQ to do: only WARMTH acts
+    auto s = suggest (mix, goal, {}, {});
+    CHECK (s.warmthBells == kFlatWarmth && s.warmth == 0);
+    const auto plain = tailor (section, mix, goal, s, -9, true);
+    s.warmth = 0.6;
+    const auto warm = tailor (section, mix, goal, s, -9, true);
+    CHECK (plain.settings.warmthBells == warm.settings.warmthBells);
+    CHECK (warm.settings.warmthBells[0].gain <= -1.1);
+    CHECK (warm.solution.reached);
+    CHECK (std::abs (warm.settings.gainDb - plain.settings.gainDb) >= 0.01);
+    NEAR (masterLoudness (section, warm.settings), -9, 0.1);
+    // A goal applied again keeps the amount and refits the bells; EQ's lock keeps the bells too.
+    const auto again = suggest (mix, goal, warm.settings, {});
+    NEAR (again.warmth, 0.6, 1e-12);
+    CHECK (again.warmthBells == kFlatWarmth);
+    CHECK (tailor (section, mix, goal, again, -9, true).settings.warmthBells == warm.settings.warmthBells);
+    Locks keep;
+    keep.eq = true;
+    CHECK (suggest (mix, goal, warm.settings, keep).warmthBells == warm.settings.warmthBells);
 }

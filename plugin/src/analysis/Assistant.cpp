@@ -1,4 +1,5 @@
 #include "Assistant.h"
+#include "Warmth.h"
 
 #include <algorithm>
 #include <cmath>
@@ -403,6 +404,7 @@ ChainSettings suggest (const SectionAnalysis& a, const Preset& goal, const Chain
     {
         s.eqOn = true;
         s.eqMix = 1;
+        s.warmthBells = kFlatWarmth;   // the amount is the producer's taste and stays; tailor refits the bells
         s.presenceRatio = 0;
         s.bands = a.spectrum.valid ? fitEq (a.tone, goal.tone, rate) : std::array<EqBand, kEqBands> {};
         if (! a.spectrum.valid)
@@ -496,6 +498,7 @@ namespace
         std::vector<float> left, right;
         std::vector<MasterChain::PreGain> cache;
         BufferLoudness levels;
+        int latency = 0;
 
         double run (const ChainSettings& settings, bool reuse = false)
         {
@@ -506,6 +509,7 @@ namespace
             MasterChain chain;
             chain.prepare (section.sampleRate, block);
             chain.snapTo (settings);
+            latency = chain.latency();
             ChainMeters meters;
             for (int pass = 0; pass < 2; ++pass)
                 for (int i = 0; i < section.size(); i += block)
@@ -530,6 +534,19 @@ namespace
         ThirdCurve tone() const
         {
             return normalised (analyseSpectrum (left.data(), right.data(), section.size(), section.sampleRate).total);
+        }
+
+        /** The master of the section sample for sample: the second trip lags its input by the chain's
+            latency, and its first samples are the section's end from the first trip. */
+        std::array<std::vector<float>, 2> aligned() const
+        {
+            std::array<std::vector<float>, 2> out;
+            for (auto [from, to] : { std::pair { &left, &out[0] }, std::pair { &right, &out[1] } })
+            {
+                to->resize (from->size());
+                std::rotate_copy (from->begin(), from->begin() + std::min (latency, (int) from->size()), from->end(), to->begin());
+            }
+            return out;
         }
     };
 
@@ -621,9 +638,12 @@ Tailored tailor (const Section& section, const SectionAnalysis& a, const Preset&
                  bool refineEq, const FitProgress& progress, bool measureOnly)
 {
     Tailored out;
-    if (refineEq && a.spectrum.valid && ! measureOnly)
+    const bool fitting = refineEq && a.spectrum.valid && ! measureOnly;
+    if (fitting)
     {
         s.presenceRatio = 0;
+        // The master is fitted as it plays without WARMTH: the bells are fitted on it afterwards.
+        s.warmthBells = kFlatWarmth;
         Render first (section);
         s.gainDb = solve (first, s, target, FitStage::eq, progress).gainDb;
         if (progress)
@@ -716,17 +736,31 @@ Tailored tailor (const Section& section, const SectionAnalysis& a, const Preset&
             std::sort (s.bands.begin() + 2, s.bands.begin() + 6, [] (const EqBand& x, const EqBand& y) { return x.freq < y.freq; });
     }
 
-    Render finalRender (section);
+    auto render = std::make_unique<Render> (section);
     if (measureOnly)
     {
-        const double achieved = finalRender.run (s);
+        const double achieved = render->run (s);
         out.solution = { s.gainDb, achieved, std::abs (achieved - target) <= 0.1 };
     }
     else
     {
-        out.solution = solve (finalRender, s, target, FitStage::loudness, progress);
+        out.solution = solve (*render, s, target, FitStage::loudness, progress);
         s.gainDb = out.solution.gainDb;
+        if (fitting)
+        {
+            // WARMTH reads the master just solved. Its bells then play at the knob's amount, and the
+            // gain is solved again with them, on a new render: the old one holds audio without them.
+            const auto master = render->aligned();
+            s.warmthBells = fitWarmth (readWarmth (master[0].data(), master[1].data(), section.size(), section.sampleRate));
+            if (s.warmth > 0 && s.warmthBells != kFlatWarmth)
+            {
+                render = std::make_unique<Render> (section);
+                out.solution = solve (*render, s, target, FitStage::loudness, progress);
+                s.gainDb = out.solution.gainDb;
+            }
+        }
     }
+    auto& finalRender = *render;
     out.settings = s;
     auto& m = out.measured;
     m.maxShortTerm = out.solution.achieved;

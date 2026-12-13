@@ -1,6 +1,7 @@
 #pragma once
 
-// The mastering chain, in this order: EQ → PUNCH → GLUE → STEREO → GAIN → DRIVE → LIMIT.
+// The mastering chain, in this order: EQ (WARMTH's two bells, then the bands) → PUNCH → GLUE → STEREO →
+// GAIN → DRIVE → LIMIT.
 // One instance plays in the plug-in; the assistant runs others offline on a captured section to
 // find the gain that reaches the loudness goal. prepare() allocates, process() never does.
 
@@ -41,12 +42,25 @@ struct EqBand
     double freq = 1000, gain = 0, q = 0.7;
 };
 
+/** One of WARMTH's bells, as the assistant fits it: its gain at full WARMTH. */
+struct Bell
+{
+    double freq = 1000, gain = 0, q = 1;
+    bool operator== (const Bell&) const = default;
+};
+inline constexpr int kWarmthBells = 2;
+using WarmthBells = std::array<Bell, kWarmthBells>;
+/** Before a fit, and for a song that needs neither: the edge cut at 4.6 kHz and the body lift at 430 Hz, flat. */
+inline constexpr WarmthBells kFlatWarmth { Bell { 4600, 0, 1.15 }, Bell { 430, 0, 1.35 } };
+
 /** What the chain plays, as plain values. The processor fills it from the parameters each block. */
 struct ChainSettings
 {
     bool eqOn = true;
     double eqMix = 1;                     // 0..1.5: scales every bell and shelf
     std::array<EqBand, kEqBands> bands {};
+    double warmth = 0;                    // 0..1, WARMTH: scales warmthBells' gain
+    WarmthBells warmthBells = kFlatWarmth; // the assistant's fit, ahead of the bands
 
     bool punchOn = true;
     double punch = 0;                     // -1 (softer) .. +1 (more punch)

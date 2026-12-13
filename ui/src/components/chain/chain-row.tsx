@@ -1,8 +1,8 @@
 import { BAND_TYPES, GLUE_MODE_LABELS, GLUE_MODES, MODULE_LABELS, MODULES, SIDE_MONO_DB, type EngineState, type ModuleId } from "@shared/contract";
 import { useRef } from "react";
 import { goalLufs } from "../../domain/checks";
-import { bandsOf, eqResponseDb, freqOfX } from "../../domain/eq";
-import { freqWithUnit, level, signed } from "../../domain/format";
+import { eqOf, eqResponseDb, freqOfX, warmthSounds } from "../../domain/eq";
+import { freqWithUnit, level, percent, signed } from "../../domain/format";
 import { useEngine, useFeed } from "../../state/use-engine";
 import { useParam } from "../../state/use-param";
 import { choiceIndex } from "../overlay/listbox-keys";
@@ -110,26 +110,28 @@ function Readout({ module, state, enabled }: { module: ModuleId; state: EngineSt
   const p = state.params;
   const ink = enabled ? "var(--foreground)" : "var(--dfx-disabled)";
   if (module === "eq") {
-    const bands = bandsOf(p);
-    const mix = p["eq.mix"] ?? 1;
+    const eq = eqOf(p, state.warmthBells);
+    const { bands, mix } = eq;
     const w = 120;
     const h = 22;
     const points: string[] = [];
     let peak = 0;
-    // The caption's figure is the biggest boost or cut of the shaped bands, never the low cut's slope.
-    const shapedOnly = bands.map((b, i) => (i === 0 ? { ...b, on: false } : b));
+    // The curve is the whole stage, WARMTH included. The caption's figure is the biggest boost or cut of the
+    // shaped bands, never the low cut's slope; while WARMTH sounds the caption names it instead.
+    const shapedOnly = { ...eq, bands: bands.map((b, i) => (i === 0 ? { ...b, on: false } : b)), warmth: [] };
     for (let x = 0; x <= w; x += 3) {
       const f = freqOfX(x, w);
-      const db = eqResponseDb(bands, mix, enabled, f, state.sampleRate || 48000);
-      const shaped = eqResponseDb(shapedOnly, mix, enabled, f, state.sampleRate || 48000);
+      const db = eqResponseDb(eq, f, state.sampleRate || 48000);
+      const shaped = eqResponseDb(shapedOnly, f, state.sampleRate || 48000);
       if (Math.abs(shaped) > Math.abs(peak)) peak = shaped;
       points.push(`${x},${(h / 2 - (db / 8) * (h / 2)).toFixed(1)}`);
     }
     const shaped = bands.filter((b, i) => b.on && BAND_TYPES[i] !== "lowCut" && Math.abs(b.gain * mix) >= 0.1).length;
     const cut = bands[0];
     const lowCut = cut?.on ? cut : undefined;
-    const label = shaped ? `${shaped} ${shaped === 1 ? "BAND" : "BANDS"}` : lowCut ? "LOW CUT" : "FLAT";
-    const value = shaped ? `${signed(peak)} dB` : lowCut ? freqWithUnit(lowCut.freq) : "";
+    const warm = warmthSounds(eq);
+    const label = warm ? "WARMTH" : shaped ? `${shaped} ${shaped === 1 ? "BAND" : "BANDS"}` : lowCut ? "LOW CUT" : "FLAT";
+    const value = warm ? percent(p["eq.warmth"] ?? 0) : shaped ? `${signed(peak)} dB` : lowCut ? freqWithUnit(lowCut.freq) : "";
     return (
       <>
         <span className="flex h-[22px] items-center gap-1">

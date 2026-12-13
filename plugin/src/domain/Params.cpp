@@ -48,6 +48,7 @@ namespace
         for (const double t : kLoudnessTargets)
             targets.push_back (std::to_string ((int) t));
         s.push_back ({ "limit.target", "Loudness", ParamKind::choice, 0, (double) targets.size() - 1, 3, 1, 0, targets });
+        number ("eq.warmth", "Warmth", 0, 1, 0);
         return s;
     }
 
@@ -138,6 +139,7 @@ void ParamAtomics::bind (juce::AudioProcessorValueTreeState& apvts)
     ceiling = raw ("limit.ceiling");
     truePeak = raw ("limit.tp");
     target = raw ("limit.target");
+    warmth = raw ("eq.warmth");
 }
 
 ChainSettings ParamAtomics::read (double glueRef) const noexcept
@@ -147,6 +149,7 @@ ChainSettings ParamAtomics::read (double glueRef) const noexcept
     ChainSettings s;
     s.eqOn = on (eqOn);
     s.eqMix = v (eqMix);
+    s.warmth = v (warmth);
     for (size_t b = 0; b < (size_t) kEqBands; ++b)
         s.bands[b] = { on (eq[b][0]), v (eq[b][1]), v (eq[b][2]), v (eq[b][3]) };
     s.punchOn = on (punchOn);
@@ -174,6 +177,7 @@ std::vector<std::pair<std::string, double>> paramValues (const ChainSettings& s,
     {
         out.emplace_back ("eq.on", s.eqOn ? 1 : 0);
         out.emplace_back ("eq.mix", s.eqMix);
+        out.emplace_back ("eq.warmth", s.warmth);
         for (int n = 1; n <= kEqBands; ++n)
         {
             const auto& band = s.bands[(size_t) n - 1];

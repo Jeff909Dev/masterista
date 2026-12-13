@@ -57,6 +57,10 @@ function isVerdict(v: unknown) {
     typeof w.cause === "string" && ["edit", "locked", "off", "limit", "sparse", "mix", "balance"].includes(w.cause));
 }
 
+/** WARMTH's two bells, the edge cut then the body lift, as the engine fits them. */
+const isWarmthBells = (v: unknown) => Array.isArray(v) && v.length === 2 &&
+  v.every(b => isRecord(b) && isNumber(b.freq) && b.freq > 0 && isNumber(b.gain) && isNumber(b.q) && b.q > 0);
+
 const isHit = (v: unknown) => v === null || (isRecord(v) && isNumber(v.sequence) && isNumber(v.ms) &&
   v.ms > 0 && isNumbers(v.inputDb, 150) && isNumbers(v.outputDb, 150));
 
@@ -79,7 +83,7 @@ export const EVENT_GUARDS: { [E in EngineEventName]: (p: unknown) => p is Engine
     isRecord(p.locks) && isFit(p.lastFit) &&
     isRecord(p.slots) && isSlot(p.slots.a) && isSlot(p.slots.b) &&
     isRecord(p.history) && isOptionalString(p.history.undoLabel) && isOptionalString(p.history.redoLabel) &&
-    typeof p.gainManual === "boolean" && typeof p.presenceArmed === "boolean" && isOptionalString(p.noticeCode),
+    typeof p.gainManual === "boolean" && typeof p.presenceArmed === "boolean" && isWarmthBells(p.warmthBells) && isOptionalString(p.noticeCode),
   meters: (p): p is EngineEventMap["meters"] =>
     isRecord(p) && isLoudness(p.input) && isLoudness(p.output) && isRecord(p.gr) && isNumber(p.correlation) && isNumbers(p.side, 4) && isRecord(p.peaks) &&
     isHit(p.punchHit) && isNumber(p.presenceDb),

@@ -36,6 +36,10 @@ struct SpectralAnalysis
     3 Hz or better, then summed into thirds. */
 SpectralAnalysis analyseSpectrum (const float* left, const float* right, int n, double sampleRate);
 
+/** The power from `lo` to `hi` Hz, the mean of L and R, in dB (Welch, as analyseSpectrum): the band's RMS
+    in dBFS, with each FFT bin counted by how much of it lies inside. -300 when the section is too short. */
+double bandPower (const float* left, const float* right, int n, double sampleRate, double lo, double hi);
+
 /** The mean of `curve` over the thirds from 250 Hz to 4 kHz: what normalising a curve subtracts. */
 double referenceLevel (const ThirdCurve& curve) noexcept;
 

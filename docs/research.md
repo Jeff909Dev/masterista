@@ -177,3 +177,38 @@ On the 261 captures the median difference between the 50–79 and 100–200 Hz g
 basis of the conditional low-end adjustment in [Round 3](sound.md). The same captures give
 median side minus mid of −32.85 / −12.40 / −7.38 / −6.88 dB in the four bands for the 261,
 and −34.36 / −12.37 / −6.96 / −7.01 for the 160.
+
+## Warmth (13 December 2026)
+
+The masters of Mix A and Mix B at −9 LUFS (House – Balanced) were compared with 129 club masters
+(113 tagged house, tech house, deep house or deep tech, 16 club versions tagged dance or electro), each read over its
+loudest 12 s after one constant gain brought its ungated K-weighted loudness to −14 LUFS. Two gaps
+stood out, the same in both mixes and in Tech House – Balanced:
+
+- **The edge.** The 4–5 kHz band carried 2.1–2.7 dB more energy than the club median, and the loud
+  hits stood out more: the 99th percentile of 10 ms powers in a 3.9–5.4 kHz band-pass sat 3.3–3.7 dB
+  above it.
+- **The body.** 300–600 Hz was 1.3–3.7 dB short of the median, while 150–300 Hz sat at the median.
+
+Both match what engineers mean by warm. Bob Katz: warmth "does not come from just EQ", and reducing
+harshness "can give you a warm sound" (https://www.digido.com/?p=1365). Paul White places warmth
+"largely with low and low mid-range frequencies" (https://www.soundonsound.com/techniques/secrets-warmth-air).
+In crowd-sourced EQ settings, "warm" and "bright" were the two descriptors listeners agreed on most
+among 210, and warm curves lift the low mids and lower the highs (Stasis, Stables and Hockman,
+*Semantically Controlled Adaptive Equalisation*, Applied Sciences 2016). The evidence for saturation
+as warmth is weaker, and DRIVE's tanh is odd, so WARMTH adds no harmonics.
+
+WARMTH is two bells ahead of the EQ bands, fitted by the assistant on its own master of the capture
+(the fit as it plays without them), with the same reading. Every threshold is a club quartile or median:
+
+| Bell | Armed when | Gain at 100 % |
+|---|---|---|
+| 4.6 kHz, Q 1.15, cut | 4–5 kHz RMS over −35.63 dBFS **and** 3.9–5.4 kHz hits over −25.18 (both upper quartiles) | 80 % of the hits' excess over −26.50, at most 2.7 dB |
+| 430 or 350 Hz, Q 1.35, lift | 316/398/501 Hz thirds under −0.43 dB **and** 398 Hz under −1.17 (lower quartiles) | 90 % of the shortfall to +0.74, at most 2.25 dB; 430 Hz when 501 Hz is under −0.87 |
+
+On the 129 club masters the cut arms on 16 and the lift on 23; only two would get both. Mix A gets
+−2.6 dB and +2.1 dB at 430 Hz, Mix B −2.7 dB and +1.5 dB at 350 Hz. WARMTH scales both gains, then
+the gain is solved again for the goal. Across six loud 12 s passages per master, 60 % took 1.25–1.32 dB
+off 4–5 kHz and added 0.66–1.09 dB at 300–600 Hz; the kick's peak contrast fell 0.17–0.31 dB. At
+0 %, the default, the master is the same sample for sample. Two mixes do not validate the thresholds
+for every song; a blind comparison of 0, 60 and 100 % at matched loudness is the open check.

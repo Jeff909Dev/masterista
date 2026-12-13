@@ -1,6 +1,6 @@
 import { BAND_DEFAULT_FREQ, BAND_TYPES, type EngineState } from "@shared/contract";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
-import { TYPE_LABEL, bandsOf, eqResponseDb, freqOfX, nudgeLogFrequency, xOfFreq } from "../../domain/eq";
+import { TYPE_LABEL, eqOf, eqResponseDb, freqOfX, nudgeLogFrequency, warmthFitted, warmthLines, warmthResponseDb, warmthSounds, xOfFreq } from "../../domain/eq";
 import { freq as freqText, freqWithUnit, percent, signed } from "../../domain/format";
 import { useParam } from "../../state/use-param";
 import { dbOfY, Spectrum, yOfDb } from "./spectrum";
@@ -8,6 +8,7 @@ import { Knob } from "../controls/knob";
 import { Segmented } from "../controls/segmented";
 import { Toggle } from "../controls/toggle";
 import { useDragCapture } from "../controls/use-drag-capture";
+import { IconMouse } from "../icons";
 
 /** EQ: seven bands over the live spectrum, the mix as it came in and the goal's tonal range. */
 export function EqEditor({ state, selected, onSelect, zone }: {
@@ -18,18 +19,21 @@ export function EqEditor({ state, selected, onSelect, zone }: {
       <Spectrum state={state}>
         {size => <EqCurve state={state} size={size} selected={selected} onSelect={onSelect} zone={zone} />}
       </Spectrum>
-      <div className="flex h-[62px] shrink-0 items-center gap-4 px-1">
+      {/* The selected band's controls, then the whole EQ's. Below 700 px the gesture hint becomes an icon,
+          so WARMTH's readout keeps its place beside the knob at the minimum window width. */}
+      <div className="@container flex h-[62px] shrink-0 items-center gap-3 px-1">
         <div className="flex flex-col gap-1">
           <span className="font-mono text-[10px] tracking-[0.14em] text-[var(--muted)]">BAND</span>
           <Segmented
             ariaLabel="Band"
             value={selected}
             onChange={onSelect}
-            segmentWidth={24}
+            segmentWidth={20}
             options={BAND_TYPES.map((t, i) => ({ value: i + 1, label: String(i + 1), title: `Band ${i + 1}: ${TYPE_LABEL[t].toLowerCase()}` }))}
           />
         </div>
         <BandControls key={selected} band={selected} />
+        <EqControls state={state} />
       </div>
     </div>
   );
@@ -42,19 +46,20 @@ function EqCurve({ state, size, selected, onSelect, zone }: {
   selected: number;
   onSelect: (band: number) => void;
 }) {
-  const bands = useMemo(() => bandsOf(state.params), [state.params]);
-  const eqOn = (state.params["eq.on"] ?? 1) >= 0.5;
-  const mix = state.params["eq.mix"] ?? 1;
+  const eq = useMemo(() => eqOf(state.params, state.warmthBells), [state.params, state.warmthBells]);
+  const { bands, mix, on: eqOn } = eq;
+  const warm = warmthSounds(eq);
 
-  // The EQ's own curve, from the parameters.
-  const points = useMemo(() => {
-    const path: string[] = [];
-    for (let x = 0; x <= size.w; x += 2) {
-      const y = yOfDb(eqResponseDb(bands, mix, eqOn, freqOfX(x, size.w), state.sampleRate || 48000), size.h);
-      path.push(`${x},${y.toFixed(1)}`);
-    }
-    return path.join(" ");
-  }, [bands, mix, eqOn, size, state.sampleRate]);
+  // The EQ's own curve, WARMTH included, from the parameters; and WARMTH's bells alone while they sound.
+  const [points, warmth] = useMemo(() => {
+    const curve = (response: (f: number) => number) => {
+      const path: string[] = [];
+      for (let x = 0; x <= size.w; x += 2) path.push(`${x},${yOfDb(response(freqOfX(x, size.w)), size.h).toFixed(1)}`);
+      return path.join(" ");
+    };
+    const rate = state.sampleRate || 48000;
+    return [curve(f => eqResponseDb(eq, f, rate)), warm ? curve(f => warmthResponseDb(eq, f, rate)) : ""];
+  }, [eq, warm, size, state.sampleRate]);
 
   return (
     <svg className="absolute inset-0" width={size.w} height={size.h} aria-label="EQ curve">
@@ -67,6 +72,7 @@ function EqCurve({ state, size, selected, onSelect, zone }: {
         </g>
       )}
       <polygon points={`0,${size.h / 2} ${points} ${size.w},${size.h / 2}`} fill={eqOn ? "#ffffff12" : "transparent"} />
+      {warmth && <polyline data-curve="warmth" points={warmth} fill="none" stroke="#ffffff" strokeWidth={1.25} strokeDasharray="4 3" strokeLinejoin="round" pointerEvents="none" />}
       <polyline points={points} fill="none" stroke={eqOn ? "#ffffff" : "var(--dfx-disabled)"} strokeWidth={2} strokeLinejoin="round" />
       {bands.map((b, i) => (
         <BandNode key={i} index={i} band={b} width={size.w} height={size.h} selected={selected === i + 1} onSelect={() => onSelect(i + 1)} eqOn={eqOn} mix={mix} />
@@ -196,7 +202,7 @@ function BandNode({ index, band, width, height, selected, onSelect, eqOn, mix }:
   );
 }
 
-/** The selected band's numbers, and the EQ's amount. */
+/** The selected band's numbers. */
 function BandControls({ band }: { band: number }) {
   const type = BAND_TYPES[band - 1] ?? "bell";
   const shaped = type !== "lowCut";
@@ -204,7 +210,6 @@ function BandControls({ band }: { band: number }) {
   const freq = useParam(`eq.${band}.freq`);
   const gain = useParam(`eq.${band}.gain`);
   const q = useParam(`eq.${band}.q`);
-  const amount = useParam("eq.mix");
   const logF = Math.log10(freq.value);
   const moveHint = shaped
     ? "Drag the node or use Left and Right for frequency and Up and Down for gain. Double-click to reset gain to 0 dB."
@@ -212,83 +217,127 @@ function BandControls({ band }: { band: number }) {
   const gestureHint = `${moveHint} Wheel adjusts Q. Hold Shift for fine moves.`;
   return (
     <>
-      <div className="flex w-[92px] flex-col gap-1">
+      <div className="flex w-[76px] flex-col gap-1">
         <span className="font-mono text-[10px] tracking-[0.14em] text-[var(--muted)]">{TYPE_LABEL[type]}</span>
         <Toggle on={on.value >= 0.5} onChange={(v) => on.set(v ? 1 : 0)} label={on.value >= 0.5 ? "ON" : "OFF"} ariaLabel={`Band ${band} enabled`} param={`eq.${band}.on`} height={28} />
       </div>
-      <Knob
-        size={40}
-        label="FREQ"
-        ariaLabel={`Band ${band} frequency`}
-        value={logF}
-        min={Math.log10(20)}
-        max={Math.log10(20000)}
-        step={0.001}
-        nudge={nudgeLogFrequency}
-        defaultValue={Math.log10(BAND_DEFAULT_FREQ[band - 1] ?? 1000)}
-        format={() => freqText(freq.value)}
-        hint="Drag the node in the display, or turn this"
-        valueText={() => freqWithUnit(freq.value)}
-        onChange={(v) => freq.onChange(Math.round(10 ** v))}
-        onGestureEnd={freq.onGestureEnd}
-        param={`eq.${band}.freq`}
-      />
-      <Knob
-        size={40}
-        label="GAIN"
-        ariaLabel={`Band ${band} gain`}
-        value={shaped ? gain.value : 0}
-        min={-12}
-        max={12}
-        step={0.1}
-        bipolar
-        defaultValue={0}
-        format={(v) => signed(v)}
-        valueText={(v) => `${signed(v)} dB`}
-        onChange={gain.onChange}
-        onGestureEnd={gain.onGestureEnd}
-        inactive={shaped ? undefined : "The low cut has no gain"}
-        disabled={!shaped}
-        param={`eq.${band}.gain`}
-      />
-      <Knob
-        size={40}
-        label="Q"
-        ariaLabel={`Band ${band} Q`}
-        value={q.value}
-        min={0.3}
-        max={6}
-        step={0.01}
-        defaultValue={type === "bell" ? 1 : 0.7}
-        format={(v) => v.toFixed(2)}
-        onChange={q.onChange}
-        onGestureEnd={q.onGestureEnd}
-        param={`eq.${band}.q`}
-      />
-      <p id="eq-gesture-hint" className="m-0 min-w-max flex-1 font-mono text-[10px] leading-[14px] whitespace-nowrap text-[var(--muted)]" title={gestureHint}>
-        <span className="block" aria-hidden="true">DRAG · ARROWS</span>
-        <span className="block" aria-hidden="true">WHEEL Q</span>
-        <span className="block" aria-hidden="true">{shaped ? "DBL-CLICK 0 dB" : "SHIFT · FINE"}</span>
-        <span className="sr-only">{gestureHint}</span>
-      </p>
-      <div>
+      <div className="flex gap-2">
         <Knob
           size={40}
-          label="AMOUNT"
-          ariaLabel="EQ amount"
-          hint="Scales bells and shelves. The dynamic cut reaches full strength at 100%. The low cut stays unchanged."
-          value={amount.value}
-          min={0}
-          max={1.5}
+          label="FREQ"
+          ariaLabel={`Band ${band} frequency`}
+          value={logF}
+          min={Math.log10(20)}
+          max={Math.log10(20000)}
+          step={0.001}
+          nudge={nudgeLogFrequency}
+          defaultValue={Math.log10(BAND_DEFAULT_FREQ[band - 1] ?? 1000)}
+          format={() => freqText(freq.value)}
+          hint="Drag the node in the display, or turn this"
+          valueText={() => freqWithUnit(freq.value)}
+          onChange={(v) => freq.onChange(Math.round(10 ** v))}
+          onGestureEnd={freq.onGestureEnd}
+          param={`eq.${band}.freq`}
+        />
+        <Knob
+          size={40}
+          label="GAIN"
+          ariaLabel={`Band ${band} gain`}
+          value={shaped ? gain.value : 0}
+          min={-12}
+          max={12}
+          step={0.1}
+          bipolar
+          defaultValue={0}
+          format={(v) => signed(v)}
+          valueText={(v) => `${signed(v)} dB`}
+          onChange={gain.onChange}
+          onGestureEnd={gain.onGestureEnd}
+          inactive={shaped ? undefined : "The low cut has no gain"}
+          disabled={!shaped}
+          param={`eq.${band}.gain`}
+        />
+        <Knob
+          size={40}
+          label="Q"
+          ariaLabel={`Band ${band} Q`}
+          value={q.value}
+          min={0.3}
+          max={6}
           step={0.01}
-          defaultValue={1}
-          format={(v) => `${Math.round(v * 100)}`}
-          valueText={percent}
-          onChange={amount.onChange}
-          onGestureEnd={amount.onGestureEnd}
-          param="eq.mix"
+          defaultValue={type === "bell" ? 1 : 0.7}
+          format={(v) => v.toFixed(2)}
+          onChange={q.onChange}
+          onGestureEnd={q.onGestureEnd}
+          param={`eq.${band}.q`}
         />
       </div>
+      <p id="eq-gesture-hint" className="m-0 min-w-max flex-1 font-mono text-[10px] leading-[14px] whitespace-nowrap text-[var(--muted)]" title={gestureHint}>
+        <span className="hidden @min-[700px]:block" aria-hidden="true">DRAG · ARROWS</span>
+        <span className="hidden @min-[700px]:block" aria-hidden="true">WHEEL Q</span>
+        <span className="hidden @min-[700px]:block" aria-hidden="true">{shaped ? "DBL-CLICK 0 dB" : "SHIFT · FINE"}</span>
+        <IconMouse className="@min-[700px]:hidden" />
+        <span className="sr-only">{gestureHint}</span>
+      </p>
     </>
+  );
+}
+
+/** The whole EQ: AMOUNT for the bands, WARMTH for the assistant's two bells ahead of them, and what those bells do now. */
+function EqControls({ state }: { state: EngineState }) {
+  const amount = useParam("eq.mix");
+  const warmth = useParam("eq.warmth");
+  const bells = state.warmthBells;
+  const eqOn = (state.params["eq.on"] ?? 1) >= 0.5;
+  const fitted = warmthFitted(bells);
+  const captured = !!state.analysis.result;
+  const lines = fitted ? warmthLines(bells, warmth.value) : captured ? ["NOT NEEDED", "FOR THIS MIX"] : ["FLAT UNTIL", "ANALYZE"];
+  const sounds = warmthSounds(eqOf({ ...state.params, "eq.warmth": warmth.value }, bells));
+  const ink = !eqOn ? "var(--dfx-disabled)" : sounds ? "var(--foreground)" : "var(--muted)";
+  // The contract's order: the edge cut, then the body lift.
+  const found = bells.flatMap((b, i) => warmthFitted([b])
+    ? [`${i === 0 ? "softens the edge" : "lifts the body"} at ${freqWithUnit(b.freq)} by up to ${Math.abs(b.gain).toFixed(1)} dB`] : []);
+  const hint = fitted
+    ? `For this mix it ${found.join(" and ")}. 100% plays the whole fit. EQ AMOUNT does not scale it.`
+    : `After ANALYZE, two bells ahead of the EQ soften a hard edge near 4.6 kHz and lift a thin body near 350–430 Hz, only where the mix needs them.${captured ? " This mix needs neither." : ""}`;
+  return (
+    <div className="flex items-center gap-2">
+      <Knob
+        size={40}
+        label="AMOUNT"
+        ariaLabel="EQ amount"
+        hint="Scales bells and shelves. The dynamic cut reaches full strength at 100%. The low cut and WARMTH stay unchanged."
+        value={amount.value}
+        min={0}
+        max={1.5}
+        step={0.01}
+        defaultValue={1}
+        format={(v) => `${Math.round(v * 100)}`}
+        valueText={percent}
+        onChange={amount.onChange}
+        onGestureEnd={amount.onGestureEnd}
+        param="eq.mix"
+      />
+      <Knob
+        size={40}
+        label="WARMTH"
+        ariaLabel="Warmth"
+        hint={hint}
+        inactive={!fitted ? (captured ? "This mix needs no warmth" : "Nothing to warm before ANALYZE") : eqOn ? undefined : "EQ is off"}
+        value={warmth.value}
+        min={0}
+        max={1}
+        step={0.01}
+        defaultValue={0}
+        format={(v) => `${Math.round(v * 100)}`}
+        valueText={(v) => [percent(v), ...(fitted ? warmthLines(bells, v) : [])].join(" · ")}
+        onChange={warmth.onChange}
+        onGestureEnd={warmth.onGestureEnd}
+        param="eq.warmth"
+      />
+      <p data-readout="warmth" aria-hidden="true" className="m-0 w-[76px] font-mono text-[10px] leading-[14px] whitespace-nowrap tabular-nums" style={{ color: ink }}>
+        {lines.map(line => <span key={line} className="block">{line}</span>)}
+      </p>
+    </div>
   );
 }

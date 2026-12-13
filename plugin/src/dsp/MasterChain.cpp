@@ -218,6 +218,9 @@ struct MasterChain::Impl
     std::array<std::array<Svf, 2>, kEqBands> eq {};
     struct BandState { double logFreq = 0, gain = 0, logQ = 0; bool on = false; double onAmount = 0; };
     std::array<BandState, kEqBands> bandState {};
+    // WARMTH: two bells ahead of the bands, gliding like them. At 0 they pass every sample unchanged.
+    std::array<std::array<Svf, 2>, kWarmthBells> warm {};
+    std::array<BandState, kWarmthBells> warmState {};
     double chunkCoeff = 0;
     Smoothed eqWet;
 
@@ -353,6 +356,9 @@ struct MasterChain::Impl
         for (auto& band : eq)
             for (auto& f : band)
                 f.reset();
+        for (auto& bell : warm)
+            for (auto& f : bell)
+                f.reset();
         fastEnv = slowEnv = 0;
         punchGain = 1;
         glueHp[0].reset();
@@ -416,6 +422,17 @@ struct MasterChain::Impl
     void updateEq (const ChainSettings& s, bool snap)
     {
         const double k = snap ? 0.0 : chunkCoeff;
+        for (size_t b = 0; b < (size_t) kWarmthBells; ++b)
+        {
+            const auto& bell = s.warmthBells[b];
+            auto& st = warmState[b];
+            const double targetGain = bell.gain * std::clamp (s.warmth, 0.0, 1.0);
+            st.logFreq = std::log (bell.freq) + (st.logFreq - std::log (bell.freq)) * k;
+            st.gain = targetGain + (st.gain - targetGain) * k;
+            st.logQ = std::log (bell.q) + (st.logQ - std::log (bell.q)) * k;
+            for (auto& f : warm[b])
+                f.set (BandType::bell, std::exp (st.logFreq), st.gain, std::exp (st.logQ), rate);
+        }
         for (size_t b = 0; b < (size_t) kEqBands; ++b)
         {
             const auto& band = s.bands[b];
@@ -514,6 +531,11 @@ struct MasterChain::Impl
 
                 // EQ. Keep filter history warm and fade the module per sample.
                 // Switching a cut by frequency alone would jump in phase at 10 Hz.
+                for (size_t b = 0; b < (size_t) kWarmthBells; ++b)
+                {
+                    x0 = warm[b][0].process (x0);
+                    x1 = warm[b][1].process (x1);
+                }
                 for (size_t b = 0; b < (size_t) kEqBands; ++b)
                 {
                     x0 = eq[b][0].process (x0);

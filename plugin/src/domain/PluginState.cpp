@@ -77,6 +77,33 @@ namespace
         return fit;
     }
 
+    /** WARMTH's bells in a session: freq, gain and Q of each, in order. */
+    juce::String bellsText (const WarmthBells& bells)
+    {
+        juce::StringArray numbers;
+        for (const auto& b : bells)
+            for (const double v : { b.freq, b.gain, b.q })
+                numbers.add (juce::String (v));
+        return numbers.joinIntoString (" ");
+    }
+
+    /** Flat when the session has none (it predates WARMTH) or they are not bells this version plays. */
+    WarmthBells bellsFrom (const juce::String& text)
+    {
+        const auto numbers = juce::StringArray::fromTokens (text, " ", "");
+        if (numbers.size() != 3 * kWarmthBells)
+            return kFlatWarmth;
+        WarmthBells bells;
+        for (size_t b = 0; b < bells.size(); ++b)
+        {
+            const int i = 3 * (int) b;
+            bells[b] = { numbers[i].getDoubleValue(), numbers[i + 1].getDoubleValue(), numbers[i + 2].getDoubleValue() };
+            if (! (bells[b].freq >= 20 && bells[b].freq <= 20000 && std::abs (bells[b].gain) <= 12 && bells[b].q >= 0.1 && bells[b].q <= 10))
+                return kFlatWarmth;
+        }
+        return bells;
+    }
+
     juce::var analysisToVar (const SectionAnalysis& a)
     {
         auto* o = new juce::DynamicObject();
@@ -210,7 +237,7 @@ PluginState::Snapshot PluginState::snapshot()
 {
     auto tree = apvts.copyState();
     const std::scoped_lock guard (lock);
-    return { tree, presetId, presetModified.load(), gainManual.load(), glueRef.load(), presenceRatio.load(), lastFit, solved, verdict,
+    return { tree, presetId, presetModified.load(), gainManual.load(), glueRef.load(), presenceRatio.load(), warmthBells.load(), lastFit, solved, verdict,
              captureId, solveMode == SolveMode::fit, solveMode == SolveMode::match || (solveDueMs > 0 && dueMode == SolveMode::match),
              solveMode == SolveMode::measure || (solveDueMs > 0 && dueMode == SolveMode::measure) };
 }
@@ -223,6 +250,7 @@ void PluginState::restoreSnapshot (const Snapshot& saved, bool follow)
     applying = false;
     glueRef = saved.glueRef;
     presenceRatio = saved.presenceRatio;
+    warmthBells.store (saved.warmthBells);
     {
         const std::scoped_lock guard (lock);
         presetId = saved.presetId;
@@ -314,7 +342,8 @@ SlotInfo PluginState::otherSlot (const Values& active) const
     const auto& other = slots[slotB ? 0 : 1];
     if (! other.params.isValid())
         return {};
-    bool differs = other.gainManual != gainManual.load() || other.presetId != presetId || other.glueRef != glueRef.load() || other.presenceRatio != presenceRatio.load();
+    bool differs = other.gainManual != gainManual.load() || other.presetId != presetId || other.glueRef != glueRef.load() || other.presenceRatio != presenceRatio.load()
+                   || other.warmthBells != warmthBells.load();
     for (const auto& [id, value] : active)
     {
         if (differs)
@@ -419,7 +448,10 @@ void PluginState::writeSettings (const ChainSettings& s, const Locks& keep)
     if (! keep.glue)
         glueRef = s.glueRef;
     if (! keep.eq)
+    {
         presenceRatio = s.presenceRatio;
+        warmthBells.store (s.warmthBells);
+    }
     applying = false;
 }
 
@@ -575,7 +607,7 @@ void PluginState::startSolve (SolveMode mode)
         auto t = tailor (*sec, a, goal, settings, target, refineEq, report, mode == SolveMode::measure);
         t.measured.eqLocked = fit ? fit->eqLocked : eqLocked;
         auto measured = assessMaster (t.measured, a, goal, t.settings, fit);
-        SolveJob job { t.solution, std::move (measured), {}, generation, t.settings.presenceRatio };
+        SolveJob job { t.solution, std::move (measured), {}, generation, t.settings.presenceRatio, t.settings.warmthBells };
         if (refineEq)
             job.bands = t.settings.bands;
         return job;
@@ -712,6 +744,7 @@ void PluginState::tick()
                 auto s = current();
                 s.bands = *job.bands;
                 presenceRatio = job.presenceRatio;
+                warmthBells.store (job.warmthBells);
                 for (const auto& [id, value] : paramValues (s, true, false, false, false, false))
                     setParam (id, value);
             }
@@ -1016,6 +1049,7 @@ View PluginState::view() const
     v.compareGainDb = std::isfinite (louderDb.load()) ? louderDb.load() : compareGainDb.load();
     v.glueRef = glueRef.load();
     v.presenceArmed = presenceRatio.load() > 0;
+    v.warmthBells = warmthBells.load();
     v.sampleRate = sampleRate.load();
     v.latencyMs = latencySamples.load() * 1000.0 / std::max (1.0, v.sampleRate);
     v.standalone = standalone;
@@ -1036,6 +1070,7 @@ juce::MemoryBlock PluginState::save()
     }
     state.setProperty ("glueRef", glueRef.load(), nullptr);
     state.setProperty ("presenceRatio", presenceRatio.load(), nullptr);
+    state.setProperty ("warmthBells", bellsText (warmthBells.load()), nullptr);
     state.setProperty ("version", kStateVersion, nullptr);
     // The analysis (not its audio) comes back with the session, so its readings and smart presets stay.
     // Under the lock: a host saves from any thread while the timer may be landing a new analysis.
@@ -1089,11 +1124,12 @@ bool PluginState::restore (const void* data, int size)
     const auto lockText = state.getProperty ("locks").toString();
     const double ref = state.getProperty ("glueRef", -12.0);
     const double ratio = state.getProperty ("presenceRatio", 0.0);
+    const auto bells = bellsFrom (state.getProperty ("warmthBells").toString());
     const auto analysisText = state.getProperty ("analysis").toString();
     const auto smartText = state.getProperty ("smart").toString();
     const double master = state.getProperty ("master", std::numeric_limits<double>::quiet_NaN());
     const auto referenceText = state.getProperty ("reference").toString();
-    for (const auto* key : { "preset", "presetModified", "gainManual", "locks", "glueRef", "presenceRatio", "version", "analysis", "smart", "master", "reference" })
+    for (const auto* key : { "preset", "presetModified", "gainManual", "locks", "glueRef", "presenceRatio", "warmthBells", "version", "analysis", "smart", "master", "reference" })
         state.removeProperty (key, nullptr);
     // A parameter the saved state lacks takes its default, as in a fresh instance.
     for (const auto& spec : paramSpecs())
@@ -1106,6 +1142,7 @@ bool PluginState::restore (const void* data, int size)
     applying = false;
     glueRef = std::isfinite (ref) ? ref : -12.0;
     presenceRatio = std::isfinite (ratio) && ratio > 0 ? ratio : 0;
+    warmthBells.store (bells);
     std::optional<Preset> restoredReference;
     if (const auto r = juce::JSON::parse (referenceText); r.isObject())
         if (const auto* tone = r["tone"].getArray(); tone != nullptr && tone->size() == kThirds)
